@@ -342,6 +342,13 @@
           accept_ranges='{{ _sg_stream_full.accept_ranges | default('none') }}'
           etag='{{ _sg_stream_full.etag | default('none') }}'
 
+    - name: guest-stream playback — temp file for range response body
+      ansible.builtin.tempfile:
+        state: file
+        suffix: .sg_stream_range
+      register: _sg_stream_range_tmp
+      changed_when: false
+
     - name: guest-stream playback — Range bytes=0-99 returns 206
       ansible.builtin.uri:
         url: "{{ gighive_base_url }}/api/guest-stream.php?nonce={{ _sg_stream_nonce }}&job_id={{ _sg_stream_row_id }}"
@@ -349,18 +356,27 @@
         validate_certs: "{{ gighive_validate_certs }}"
         headers: "{{ _shared_gallery_host_header | combine({'Range': 'bytes=0-99'}) }}"
         status_code: 206
+        dest: "{{ _sg_stream_range_tmp.path }}"
+        force: true
       register: _sg_stream_range
       changed_when: false
 
-    - name: guest-stream playback — assert 206 Content-Range and Content-Length
+    - name: guest-stream playback — stat range response body
+      ansible.builtin.stat:
+        path: "{{ _sg_stream_range_tmp.path }}"
+      register: _sg_stream_range_body
+
+    # Content-Length is not asserted: Apache may re-frame the PHP-FPM response
+    # (chunked), so the header is not reliably present. Check the bytes received.
+    - name: guest-stream playback — assert 206 Content-Range and 100-byte body
       ansible.builtin.assert:
         that:
           - _sg_stream_range.content_range is defined
           - _sg_stream_range.content_range is match('^bytes 0-99/[0-9]+$')
-          - (_sg_stream_range.content_length | string) == '100'
+          - _sg_stream_range_body.stat.size == 100
         fail_msg: >-
           guest-stream range response wrong: content_range='{{ _sg_stream_range.content_range | default('none') }}'
-          content_length='{{ _sg_stream_range.content_length | default('none') }}'
+          body_bytes='{{ _sg_stream_range_body.stat.size | default('none') }}'
 
     - name: guest-stream playback — unsatisfiable Range returns 416
       ansible.builtin.uri:
@@ -372,6 +388,13 @@
       changed_when: false
 
   always:
+    - name: guest-stream playback — remove range response temp file
+      ansible.builtin.file:
+        path: "{{ _sg_stream_range_tmp.path }}"
+        state: absent
+      when: _sg_stream_range_tmp.path is defined
+      changed_when: false
+
     - name: guest-stream playback — cleanup fixture rows
       community.docker.docker_container_exec:
         container: "{{ mysql_container_name }}"
