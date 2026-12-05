@@ -225,20 +225,29 @@ final class AzureBlobMediaBackend implements MediaStorageBackendInterface
      */
     public function list(string $prefix): array
     {
-        $url    = $this->rest->blobUrl('', '?restype=container&comp=list&prefix=' . urlencode($prefix));
-        $result = $this->rest->curl('GET', $url);
+        $keys   = [];
+        $marker = '';
 
-        if (!$result->isSuccess()) {
-            throw new RuntimeException(
-                "Azure list blobs failed for prefix '{$prefix}': HTTP {$result->status}"
-            );
-        }
+        // Azure returns at most 5000 blobs per page; follow NextMarker until exhausted.
+        do {
+            $query = '?restype=container&comp=list&prefix=' . urlencode($prefix);
+            if ($marker !== '') {
+                $query .= '&marker=' . urlencode($marker);
+            }
+            $result = $this->rest->curl('GET', $this->rest->blobUrl('', $query));
 
-        // Parse <Name> elements from the XML response
-        $keys = [];
-        if (preg_match_all('/<Name>([^<]+)<\/Name>/i', $result->body, $matches)) {
-            $keys = $matches[1];
-        }
+            if (!$result->isSuccess()) {
+                throw new RuntimeException(
+                    "Azure list blobs failed for prefix '{$prefix}': HTTP {$result->status}"
+                );
+            }
+
+            if (preg_match_all('/<Name>([^<]+)<\/Name>/i', $result->body, $matches)) {
+                array_push($keys, ...$matches[1]);
+            }
+
+            $marker = preg_match('/<NextMarker>([^<]+)<\/NextMarker>/i', $result->body, $m) ? $m[1] : '';
+        } while ($marker !== '');
 
         return $keys;
     }
