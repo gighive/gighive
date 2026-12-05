@@ -1,17 +1,12 @@
 ---
 - name: Upload tests - ZIP import prepare (upload archive)
   ansible.builtin.command:
-    argv:
-      - curl
-      - -sS
-      - -k
-      - -u
-      - "{{ admin_user }}:{{ gighive_admin_password }}"
-      - -F
-      - "mode=prepare"
-      - -F
-      - "zip_file=@{{ upload_tests_zip_path }}"
-      - "{{ gighive_base_url }}/admin/import_media_zip.php"
+    argv: >-
+      {{ ['curl', '-sS'] + ([] if (gighive_validate_certs | bool) else ['-k'])
+         + ['-u', admin_user ~ ':' ~ gighive_admin_password,
+            '-F', 'mode=prepare',
+            '-F', 'zip_file=@' ~ upload_tests_zip_path,
+            gighive_base_url ~ '/admin/import_media_zip.php'] }}
   register: upload_tests_zip_prepare_http
   changed_when: false
   delegate_to: localhost
@@ -31,17 +26,12 @@
 
 - name: Upload tests - ZIP import start
   ansible.builtin.command:
-    argv:
-      - curl
-      - -sS
-      - -k
-      - -u
-      - "{{ admin_user }}:{{ gighive_admin_password }}"
-      - -F
-      - "mode=start"
-      - -F
-      - "prepare_token={{ upload_tests_zip_prepare.prepare_token }}"
-      - "{{ gighive_base_url }}/admin/import_media_zip.php"
+    argv: >-
+      {{ ['curl', '-sS'] + ([] if (gighive_validate_certs | bool) else ['-k'])
+         + ['-u', admin_user ~ ':' ~ gighive_admin_password,
+            '-F', 'mode=start',
+            '-F', 'prepare_token=' ~ upload_tests_zip_prepare.prepare_token,
+            gighive_base_url ~ '/admin/import_media_zip.php'] }}
   register: upload_tests_zip_start_http
   changed_when: false
   delegate_to: localhost
