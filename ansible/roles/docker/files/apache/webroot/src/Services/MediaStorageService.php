@@ -99,6 +99,12 @@ final class MediaStorageService
         $this->backend->streamRange($this->qualifiedKey($type, $key), $start, $end);
     }
 
+    /** Download the full blob to $localPath (for tar export, ffprobe). */
+    public function download(string $type, string $key, string $localPath): void
+    {
+        $this->backend->download($this->qualifiedKey($type, $key), $localPath);
+    }
+
     /** Return metadata or null if the blob does not exist. */
     public function getMeta(string $type, string $key): ?MediaMetaDto
     {
@@ -150,6 +156,19 @@ final class MediaStorageService
         $this->backend->put($thumbKey, $localThumbPath, 'image/png');
 
         return $thumbKey;
+    }
+
+    /**
+     * Local directory holding $type ('audio' | 'video' | 'video/thumbnails') when media is
+     * stored on local disk; null for Blob and fallback backends. For local-only work
+     * (disk-space metrics, tar -C) — reads and writes still go through this service.
+     */
+    public function localDirectory(string $type): ?string
+    {
+        if (!$this->backend instanceof LocalMediaBackend) {
+            return null;
+        }
+        return dirname($this->backend->pathFor($this->qualifiedKey($type, '_')));
     }
 
     // ── private ──────────────────────────────────────────────────────────────
