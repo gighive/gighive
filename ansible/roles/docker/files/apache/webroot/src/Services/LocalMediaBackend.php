@@ -38,7 +38,11 @@ final class LocalMediaBackend implements MediaStorageBackendInterface
             throw new RuntimeException("Cannot create media directory: {$destDir}");
         }
 
-        if (!copy($localPath, $dest)) {
+        // Copy to a temp name in the same directory, then rename: a failed copy (e.g. disk
+        // full) must not leave a partial file that exists() would report as present.
+        $tmp = $dest . '.part-' . bin2hex(random_bytes(4));
+        if (!copy($localPath, $tmp) || filesize($tmp) !== filesize($localPath) || !rename($tmp, $dest)) {
+            @unlink($tmp);
             throw new RuntimeException("Cannot copy '{$localPath}' to '{$dest}'");
         }
     }
