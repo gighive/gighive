@@ -258,11 +258,12 @@ function downloadBlobToFile(
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HTTPHEADER     => ['x-ms-version: 2020-04-08'],
         ]);
-        curl_exec($ch);
+        $ok       = curl_exec($ch);
         $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $expected = (int)curl_getinfo($ch, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T);
     } finally {
         curl_close($ch);
-        fclose($fh);
+        $closed = fclose($fh);
     }
 
     if ($httpCode !== 200) {
@@ -270,6 +271,13 @@ function downloadBlobToFile(
         throw new RuntimeException(
             'Azure GET failed for ' . basename($blobPath) . ': HTTP ' . $httpCode
         );
+    }
+
+    // A local write failure (e.g. disk full) after HTTP 200 must not pass as a complete file
+    clearstatcache(true, $tmpPath);
+    if ($ok === false || !$closed || ($expected >= 0 && (int)filesize($tmpPath) !== $expected)) {
+        @unlink($tmpPath);
+        throw new RuntimeException('Incomplete download for ' . basename($blobPath));
     }
 
     if (!rename($tmpPath, $localDest)) {
