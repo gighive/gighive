@@ -1,0 +1,79 @@
+---
+- name: Upload tests - ZIP import prepare (upload archive)
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - -k
+      - -u
+      - "{{ admin_user }}:{{ gighive_admin_password }}"
+      - -F
+      - "mode=prepare"
+      - -F
+      - "zip_file=@{{ upload_tests_zip_path }}"
+      - "{{ gighive_base_url }}/admin/import_media_zip.php"
+  register: upload_tests_zip_prepare_http
+  changed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Upload tests - ZIP import parse prepare response
+  ansible.builtin.set_fact:
+    upload_tests_zip_prepare: "{{ upload_tests_zip_prepare_http.stdout | from_json }}"
+
+- name: Upload tests - ZIP import assert prepare succeeded
+  ansible.builtin.assert:
+    that:
+      - upload_tests_zip_prepare.success | bool
+      - upload_tests_zip_prepare.prepare_token is match('^[a-f0-9]{16}$')
+      - (upload_tests_zip_prepare.audio_count | int) + (upload_tests_zip_prepare.video_count | int) == 1
+    fail_msg: "ZIP import prepare failed: {{ upload_tests_zip_prepare_http.stdout }}"
+
+- name: Upload tests - ZIP import start
+  ansible.builtin.command:
+    argv:
+      - curl
+      - -sS
+      - -k
+      - -u
+      - "{{ admin_user }}:{{ gighive_admin_password }}"
+      - -F
+      - "mode=start"
+      - -F
+      - "prepare_token={{ upload_tests_zip_prepare.prepare_token }}"
+      - "{{ gighive_base_url }}/admin/import_media_zip.php"
+  register: upload_tests_zip_start_http
+  changed_when: false
+  delegate_to: localhost
+  become: false
+
+- name: Upload tests - ZIP import parse start response
+  ansible.builtin.set_fact:
+    upload_tests_zip_start: "{{ upload_tests_zip_start_http.stdout | from_json }}"
+
+- name: Upload tests - ZIP import assert start succeeded
+  ansible.builtin.assert:
+    that:
+      - upload_tests_zip_start.success | bool
+      - upload_tests_zip_start.job_id is defined
+    fail_msg: "ZIP import start failed: {{ upload_tests_zip_start_http.stdout }}"
+
+- name: Upload tests - ZIP import poll job status
+  ansible.builtin.uri:
+    url: "{{ gighive_base_url }}/admin/import_media_zip_status.php?job_id={{ upload_tests_zip_start.job_id }}"
+    method: GET
+    url_username: "{{ admin_user }}"
+    url_password: "{{ gighive_admin_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ gighive_validate_certs }}"
+    return_content: true
+  register: upload_tests_zip_poll_http
+  delegate_to: localhost
+  become: false
+  until: "upload_tests_zip_poll_http.json.state in ['done', 'error']"
+  retries: 60
+  delay: 2
+
+- name: Upload tests - ZIP import record final status
+  ansible.builtin.set_fact:
+    upload_tests_zip_status: "{{ upload_tests_zip_poll_http.json }}"

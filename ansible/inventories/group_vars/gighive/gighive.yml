@@ -129,6 +129,8 @@ upload_test_variants:
     section: "7"
   - name: "5_manifest_add"
     section: "5"
+  - name: "8_zip_media_import"
+    section: "8"
 
 # --------------------------------------------------------------------
 # Supported media formats (centralized for PHP upload validation/inference)

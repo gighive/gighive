@@ -25,6 +25,9 @@ if (!is_dir($jobDir)) {
 }
 
 require_once __DIR__ . '/admin_media_lib.php';
+require_once dirname(__DIR__) . '/vendor/autoload.php';
+
+use Production\Api\Services\MediaStorageService;
 $exts         = loadMediaExtensions();
 $audioExtsSet = $exts['audioSet'];
 $videoExtsSet = $exts['videoSet'];
@@ -64,10 +67,19 @@ try {
     $total            = 0;
     $totalBytes       = 0;
 
-    // Destination directory check (shared by both branches)
-    if (!is_dir('/var/www/html/audio') || !is_dir('/var/www/html/video')) {
-        throw new RuntimeException('Destination directory /var/www/html/audio or /var/www/html/video does not exist — volume may not be mounted');
+    // Destination: MediaStorageService (local bind mount or Azure Blob). Entries are staged
+    // under $jobDir, then put(); exists() first preserves skip-if-exists.
+    $storage       = MediaStorageService::make();
+    $onLocalDisk   = (getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: 'local') === 'local';
+    $localAudioDir = getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio';
+    $localVideoDir = getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video';
+    if ($onLocalDisk && (!is_dir($localAudioDir) || !is_dir($localVideoDir))) {
+        throw new RuntimeException('Destination directory ' . $localAudioDir . ' or ' . $localVideoDir . ' does not exist — volume may not be mounted');
     }
+    $mimeOf = static function (string $path): string {
+        $mime = function_exists('mime_content_type') ? @mime_content_type($path) : false;
+        return is_string($mime) && $mime !== '' ? $mime : 'application/octet-stream';
+    };
 
     if ($format === 'zip') {
         // ── ZIP branch (unchanged) ────────────────────────────────────────────────────────────
@@ -117,7 +129,9 @@ try {
             ],
         ]);
 
-        $freeBytes = disk_free_space('/var/www/html');
+        // Local mode: media volume must hold the files. Blob mode: entries are staged one
+        // at a time, so only the largest entry needs temp space (checked by the preflight).
+        $freeBytes = $onLocalDisk ? disk_free_space($localAudioDir) : false;
         if ($freeBytes !== false && $freeBytes < $uncompressedTotal * 1.1) {
             $zip->close();
             writeJobStatus($jsonPath, [
@@ -148,43 +162,52 @@ try {
             $processed++;
             $bytesProcessed += (int)($stat['size'] ?? 0);
             $type = isset($audioExtsSet[$ext]) ? 'audio' : 'video';
-            $dest = '/var/www/html/' . $type . '/' . $hash . '.' . $ext;
+            $storedName = $hash . '.' . $ext;
+            if (preg_match('/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/', $storedName) !== 1) {
+                $unsupportedCount++;
+                continue;
+            }
 
-            if (is_file($dest)) {
-                $alreadyExists++;
-            } else {
-                $stream = $zip->getStream($name);
-                if ($stream === false) {
-                    $errors[] = 'getStream failed: ' . $name;
-                    continue;
-                }
+            $stage = $jobDir . 'stage_' . $storedName;
+            try {
+                if ($storage->exists($type, $storedName)) {
+                    $alreadyExists++;
+                } else {
+                    $stream = $zip->getStream($name);
+                    if ($stream === false) {
+                        $errors[] = 'getStream failed: ' . $name;
+                        continue;
+                    }
 
-                $fp = fopen($dest, 'wb');
-                if ($fp === false) {
+                    $fp = fopen($stage, 'wb');
+                    if ($fp === false) {
+                        fclose($stream);
+                        $errors[] = 'fopen failed: ' . $stage;
+                        continue;
+                    }
+
+                    $copied = stream_copy_to_stream($stream, $fp);
                     fclose($stream);
-                    $errors[] = 'fopen failed: ' . $dest;
-                    continue;
-                }
+                    if ($copied === false) {
+                        fclose($fp);
+                        $errors[] = 'stream_copy failed: ' . $name;
+                        continue;
+                    }
 
-                $copied = stream_copy_to_stream($stream, $fp);
-                if ($copied === false) {
-                    fclose($fp);
-                    fclose($stream);
-                    @unlink($dest);
-                    $errors[] = 'stream_copy failed: ' . $name;
-                    continue;
-                }
+                    if (!fclose($fp)) {
+                        $errors[] = 'fclose failed (disk full?): ' . $name;
+                        continue;
+                    }
 
-                if (!fclose($fp)) {
-                    fclose($stream);
-                    @unlink($dest);
-                    $errors[] = 'fclose failed (disk full?): ' . $name;
-                    continue;
+                    $storage->put($type, $storedName, $stage, $mimeOf($stage));
+                    $added++;
+                    $bytesAdded += (int)($stat['size'] ?? 0);
                 }
-
-                fclose($stream);
-                $added++;
-                $bytesAdded += (int)($stat['size'] ?? 0);
+            } catch (Throwable $e) {
+                $errors[] = 'store failed: ' . $name . ': ' . $e->getMessage();
+                continue;
+            } finally {
+                @unlink($stage);
             }
 
             writeJobStatus($jsonPath, [
@@ -298,21 +321,26 @@ try {
                 $fileBytes = (int)filesize($filePath);
                 $bytesProcessed += $fileBytes;
                 $type = isset($audioExtsSet[$ext]) ? 'audio' : 'video';
-                $dest = '/var/www/html/' . $type . '/' . $hash . '.' . $ext;
+                $storedName = $hash . '.' . $ext;
+                if (preg_match('/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/', $storedName) !== 1) {
+                    $unsupportedCount++;
+                    @unlink($filePath);
+                    continue;
+                }
 
-                if (is_file($dest)) {
-                    $alreadyExists++;
-                    @unlink($filePath);
-                } else {
-                    // Cross-device copy: extracted subdir may be on tmpfs, dest on media volume
-                    if (!copy($filePath, $dest)) {
-                        $errors[] = 'copy failed: ' . $name;
-                        @unlink($filePath);
-                        continue;
+                try {
+                    if ($storage->exists($type, $storedName)) {
+                        $alreadyExists++;
+                    } else {
+                        $storage->put($type, $storedName, $filePath, $mimeOf($filePath));
+                        $added++;
+                        $bytesAdded += $fileBytes;
                     }
+                } catch (Throwable $e) {
+                    $errors[] = 'store failed: ' . $name . ': ' . $e->getMessage();
+                    continue;
+                } finally {
                     @unlink($filePath);
-                    $added++;
-                    $bytesAdded += $fileBytes;
                 }
 
                 writeJobStatus($jsonPath, [
@@ -334,8 +362,6 @@ try {
             }
 
             // Second pass: thumbnail files in thumbnails/ subdir
-            $thumbDestDir = '/var/www/html/video/thumbnails';
-            @mkdir($thumbDestDir, 0775, true);
             $realThumbExtractDir = is_dir($extractDir . 'thumbnails') ? realpath($extractDir . 'thumbnails') : false;
             foreach (glob($extractDir . 'thumbnails/*.png') ?: [] as $thumbFilePath) {
                 $thumbName = basename($thumbFilePath);
@@ -354,19 +380,24 @@ try {
                 $processed++;
                 $fileBytes = (int)filesize($thumbFilePath);
                 $bytesProcessed += $fileBytes;
-                $dest = $thumbDestDir . '/' . $thumbName;
-                if (is_file($dest)) {
-                    $alreadyExists++;
+                if (preg_match('/^[a-f0-9]{64}\.png$/', $thumbName) !== 1) {
+                    $unsupportedCount++;
                     @unlink($thumbFilePath);
-                } else {
-                    if (!copy($thumbFilePath, $dest)) {
-                        $errors[] = 'thumbnail copy failed: ' . $thumbName;
-                        @unlink($thumbFilePath);
-                        continue;
+                    continue;
+                }
+                try {
+                    if ($storage->exists('video/thumbnails', $thumbName)) {
+                        $alreadyExists++;
+                    } else {
+                        $storage->put('video/thumbnails', $thumbName, $thumbFilePath, 'image/png');
+                        $added++;
+                        $bytesAdded += $fileBytes;
                     }
+                } catch (Throwable $e) {
+                    $errors[] = 'thumbnail store failed: ' . $thumbName . ': ' . $e->getMessage();
+                    continue;
+                } finally {
                     @unlink($thumbFilePath);
-                    $added++;
-                    $bytesAdded += $fileBytes;
                 }
                 writeJobStatus($jsonPath, [
                     'success'        => true,
