@@ -36,8 +36,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['mode'] ?? '') === 'preflight
                      . 'Free up /tmp or use rsync.']);
         exit;
     }
-    // Media destination needs ~1× fileSize for the final imported files
-    $destAvail = disk_free_space('/var/www/html');
+    // Local storage: media volume needs ~1× fileSize for the imported files.
+    // Blob storage: nothing lands on local media disk, so only the temp check applies.
+    require_once dirname(__DIR__) . '/vendor/autoload.php';
+    $localMediaDir = \Production\Api\Services\MediaStorageService::make()->localDirectory('audio');
+    $destAvail     = $localMediaDir !== null ? disk_free_space($localMediaDir) : PHP_INT_MAX;
     if ($destAvail === false || $destAvail < $fileSize) {
         $avail = $destAvail !== false ? round($destAvail / 1073741824, 1) : 0;
         $req   = round($fileSize / 1073741824, 1);

@@ -1,0 +1,57 @@
+---
+# Section 8: admin ZIP media import (admin/import_media_zip.php → import_media_zip_worker.php).
+# Imports a one-file zip twice. The second run must report the file as already present,
+# which proves the first run stored it and that skip-if-exists is preserved.
+- name: Upload tests 8 - create temp dir for zip fixture
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: _upload_test_8
+  register: upload_tests_8_tmp
+  delegate_to: localhost
+  become: false
+
+- name: Upload tests 8 - zip import fixture + assertions
+  block:
+    - name: Upload tests 8 - build zip containing the sha256-named fixture
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -m
+          - zipfile
+          - -c
+          - "{{ upload_tests_8_tmp.path }}/upload_test_8.zip"
+          - "{{ upload_test_tus_fixture }}"
+      changed_when: false
+      delegate_to: localhost
+      become: false
+
+    - name: Upload tests 8 - first import
+      ansible.builtin.include_tasks: run_zip_import.yml
+      vars:
+        upload_tests_zip_path: "{{ upload_tests_8_tmp.path }}/upload_test_8.zip"
+
+    - name: Upload tests 8 - assert first import stored or skipped the file without errors
+      ansible.builtin.assert:
+        that:
+          - upload_tests_zip_status.state == 'done'
+          - upload_tests_zip_status.steps[0].message is match('^(1 added, 0|0 added, 1) already on disk, 0 skipped')
+        fail_msg: "ZIP import (first run) unexpected result: {{ upload_tests_zip_status }}"
+
+    - name: Upload tests 8 - second import of the same zip
+      ansible.builtin.include_tasks: run_zip_import.yml
+      vars:
+        upload_tests_zip_path: "{{ upload_tests_8_tmp.path }}/upload_test_8.zip"
+
+    - name: Upload tests 8 - assert second import skipped the already-stored file
+      ansible.builtin.assert:
+        that:
+          - upload_tests_zip_status.state == 'done'
+          - upload_tests_zip_status.steps[0].message is match('^0 added, 1 already on disk, 0 skipped')
+        fail_msg: "ZIP import (second run) did not skip the existing file: {{ upload_tests_zip_status }}"
+  always:
+    - name: Upload tests 8 - remove temp dir
+      ansible.builtin.file:
+        path: "{{ upload_tests_8_tmp.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false

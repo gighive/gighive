@@ -25,6 +25,9 @@ if (!is_dir($jobDir)) {
 }
 
 require_once __DIR__ . '/admin_media_lib.php';
+require_once dirname(__DIR__) . '/vendor/autoload.php';
+
+use Production\Api\Services\MediaStorageService;
 $exts         = loadMediaExtensions();
 $audioExtsSet = $exts['audioSet'];
 $videoExtsSet = $exts['videoSet'];
@@ -84,8 +87,13 @@ if ($total === 0) {
 try {
     set_time_limit(0);
 
-    if (!is_dir('/var/www/html/audio') || !is_dir('/var/www/html/video')) {
-        throw new RuntimeException('Destination directory /var/www/html/audio or /var/www/html/video does not exist — volume may not be mounted');
+    // Destination: MediaStorageService. Archive blobs are staged under $jobDir, then put().
+    $storage       = MediaStorageService::make();
+    // Local mode only: localDirectory() is null when media is not on local disk
+    $localAudioDir = $storage->localDirectory('audio');
+    $localVideoDir = $storage->localDirectory('video');
+    if ($localAudioDir !== null && (!is_dir($localAudioDir) || !is_dir((string)$localVideoDir))) {
+        throw new RuntimeException('Destination directory ' . $localAudioDir . ' or ' . $localVideoDir . ' does not exist — volume may not be mounted');
     }
 
     $processed      = 0;
@@ -106,30 +114,42 @@ try {
         $basename = basename($relative);
 
         if (str_starts_with($relative, 'video/thumbnails/') && isValidThumbnailEntry('thumbnails/' . $basename)) {
-            $destDir = '/var/www/html/video/thumbnails';
-            @mkdir($destDir, 0775, true);
-            $dest = $destDir . '/' . $basename;
+            $type = 'video/thumbnails';
+            $mime = 'image/png';
         } elseif (str_starts_with($relative, 'audio/') && isValidMediaEntry($basename, $audioExtsSet, $videoExtsSet)) {
-            $dest = '/var/www/html/audio/' . $basename;
+            $type = 'audio';
+            $mime = null;
         } elseif (str_starts_with($relative, 'video/') && isValidMediaEntry($basename, $audioExtsSet, $videoExtsSet)) {
-            $dest = '/var/www/html/video/' . $basename;
+            $type = 'video';
+            $mime = null;
         } else {
+            continue;
+        }
+        if (preg_match('/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/', $basename) !== 1) {
             continue;
         }
 
         $processed++;
         $bytesProcessed += $size;
 
-        if (is_file($dest)) {
-            $alreadyExists++;
-        } else {
-            try {
-                downloadBlobToFile($blobName, $dest, $azAccount, $azContainer, $azSas);
+        $stage = $jobDir . 'stage_' . $basename;
+        try {
+            if ($storage->exists($type, $basename)) {
+                $alreadyExists++;
+            } else {
+                downloadBlobToFile($blobName, $stage, $azAccount, $azContainer, $azSas);
+                if ($mime === null) {
+                    $detected = function_exists('mime_content_type') ? @mime_content_type($stage) : false;
+                    $mime     = is_string($detected) && $detected !== '' ? $detected : 'application/octet-stream';
+                }
+                $storage->put($type, $basename, $stage, $mime);
                 $added++;
                 $bytesAdded += $size;
-            } catch (RuntimeException $e) {
-                $errors[] = $e->getMessage();
             }
+        } catch (Throwable $e) {
+            $errors[] = $e->getMessage();
+        } finally {
+            @unlink($stage);
         }
 
         writeJobStatus($jsonPath, [
@@ -238,11 +258,12 @@ function downloadBlobToFile(
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_HTTPHEADER     => ['x-ms-version: 2020-04-08'],
         ]);
-        curl_exec($ch);
+        $ok       = curl_exec($ch);
         $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $expected = (int)curl_getinfo($ch, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T);
     } finally {
         curl_close($ch);
-        fclose($fh);
+        $closed = fclose($fh);
     }
 
     if ($httpCode !== 200) {
@@ -250,6 +271,13 @@ function downloadBlobToFile(
         throw new RuntimeException(
             'Azure GET failed for ' . basename($blobPath) . ': HTTP ' . $httpCode
         );
+    }
+
+    // A local write failure (e.g. disk full) after HTTP 200 must not pass as a complete file
+    clearstatcache(true, $tmpPath);
+    if ($ok === false || !$closed || ($expected >= 0 && (int)filesize($tmpPath) !== $expected)) {
+        @unlink($tmpPath);
+        throw new RuntimeException('Incomplete download for ' . basename($blobPath));
     }
 
     if (!rename($tmpPath, $localDest)) {
