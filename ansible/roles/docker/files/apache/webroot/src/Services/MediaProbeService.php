@@ -2,6 +2,7 @@
 namespace Production\Api\Services;
 
 use Production\Api\Config\MediaTypes;
+use Throwable;
 
 /**
  * Shared media probing and type inference helpers.
@@ -11,6 +12,15 @@ use Production\Api\Config\MediaTypes;
 final class MediaProbeService
 {
     private ?string $ffprobeTool = null;
+
+    public function __construct(private ?MediaStorageService $storage = null)
+    {
+    }
+
+    private function storage(): MediaStorageService
+    {
+        return $this->storage ??= MediaStorageService::make();
+    }
 
     public function inferType(string $mime, string $ext): string
     {
@@ -164,47 +174,61 @@ final class MediaProbeService
         return $normalized;
     }
 
+    /**
+     * Best-effort: render a 320px PNG from $videoPath (a local file) and store it via
+     * MediaStorageService::putThumbnail(). Never throws; failures are logged.
+     */
     public function generateVideoThumbnail(string $videoPath, string $sha256, ?int $durationSeconds): void
     {
+        if (preg_match('/^[a-f0-9]{64}$/', $sha256) !== 1) {
+            return;
+        }
         $which = @shell_exec('command -v ffmpeg 2>/dev/null');
         if (!is_string($which) || trim($which) === '') {
             return;
         }
-        $baseDir  = dirname(__DIR__, 2); // .../webroot
-        $thumbDir = $baseDir . '/video/thumbnails';
-        if (!is_dir($thumbDir)) {
-            if (!mkdir($thumbDir, 0775, true) && !is_dir($thumbDir)) {
-                return; // best-effort: never fail the upload on thumbnail dir failure
+        try {
+            $storage = $this->storage();
+            if ($storage->exists('video/thumbnails', $sha256 . '.png')) {
+                return;
             }
-        }
-        $thumbPath = $thumbDir . '/' . $sha256 . '.png';
-        if (file_exists($thumbPath)) {
+        } catch (Throwable $e) {
+            error_log('thumbnail storage check failed: ' . $e->getMessage());
             return;
         }
-        $tmpPath = $thumbPath . '.tmp.png';
-        $t = $this->pickThumbnailTimestamp($durationSeconds, $sha256);
-        $cmd = [
-            'ffmpeg',
-            '-nostdin',
-            '-hide_banner',
-            '-loglevel', 'error',
-            '-y',
-            '-ss', sprintf('%.3f', $t),
-            '-i', $videoPath,
-            '-frames:v', '1',
-            '-vf', 'scale=320:-1',
-            '-an',
-            '-sn',
-            $tmpPath,
-        ];
-        [$code, $out, $err] = $this->runWithTimeout($cmd, 30);
-        if ($code !== 0) {
-            @unlink($tmpPath);
-            error_log('ffmpeg thumbnail failed (rc=' . $code . '): ' . trim($err ?: $out));
+
+        $base = tempnam(sys_get_temp_dir(), 'ghthumb_');
+        if ($base === false) {
             return;
         }
-        if (!@rename($tmpPath, $thumbPath)) {
+        $tmpPath = $base . '.png';
+        try {
+            $t = $this->pickThumbnailTimestamp($durationSeconds, $sha256);
+            $cmd = [
+                'ffmpeg',
+                '-nostdin',
+                '-hide_banner',
+                '-loglevel', 'error',
+                '-y',
+                '-ss', sprintf('%.3f', $t),
+                '-i', $videoPath,
+                '-frames:v', '1',
+                '-vf', 'scale=320:-1',
+                '-an',
+                '-sn',
+                $tmpPath,
+            ];
+            [$code, $out, $err] = $this->runWithTimeout($cmd, 30);
+            if ($code !== 0 || !is_file($tmpPath)) {
+                error_log('ffmpeg thumbnail failed (rc=' . $code . '): ' . trim($err ?: $out));
+                return;
+            }
+            $storage->putThumbnail('video/' . $sha256, $tmpPath);
+        } catch (Throwable $e) {
+            error_log('thumbnail store failed: ' . $e->getMessage());
+        } finally {
             @unlink($tmpPath);
+            @unlink($base);
         }
     }
 
