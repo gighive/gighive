@@ -5,6 +5,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 
 use Production\Api\Infrastructure\Database;
 use Production\Api\Services\GuestCredentialResolver;
+use Production\Api\Services\MediaStorageService;
 
 $nonce = $_GET['nonce'] ?? '';
 if (preg_match('/^[A-Za-z0-9_\-]{30,43}$/', $nonce) !== 1) {
@@ -82,61 +83,63 @@ if ($videoRow === false) {
     exit;
 }
 
-$fileRelpath = $videoRow['file_relpath'];
+$fileRelpath = (string)$videoRow['file_relpath'];
 
-// Basic path traversal guard — relpath must be a clean relative path
-if (
-    strpos($fileRelpath, '..') !== false ||
-    strpos($fileRelpath, '/') === 0 ||
-    !preg_match('#^[a-zA-Z0-9_/\-\.]+$#', $fileRelpath)
-) {
+// file_relpath is '{type}/{sha256}.{ext}' — split into a storage type + key and
+// validate both before touching storage (same rules as media-stream.php).
+if (preg_match('#^(audio|video)/([a-f0-9]{64}\.[a-z0-9]{2,5})$#', $fileRelpath, $m) !== 1) {
     http_response_code(500);
     exit;
 }
+$type = $m[1];
+$key  = $m[2];
 
-$webroot  = realpath(__DIR__ . '/../');
-$filePath = $webroot . '/' . $fileRelpath;
+$storage = MediaStorageService::make();
 
-if ($webroot === false || !is_file($filePath) || !is_readable($filePath)) {
-    http_response_code(404);
-    header('Content-Type: application/json');
-    echo json_encode(['error' => 'file not found on disk']);
+try {
+    $meta = $storage->getMeta($type, $key);
+} catch (\RuntimeException $e) {
+    http_response_code(503);
     exit;
 }
 
-$fileSize = (int)filesize($filePath);
-$mimeType = 'video/mp4';
+if ($meta === null) {
+    http_response_code(404);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => 'file not found']);
+    exit;
+}
+
+$start   = 0;
+$end     = $meta->size - 1;
+$isRange = false;
 
 $rangeHeader = $_SERVER['HTTP_RANGE'] ?? null;
-
-if ($rangeHeader !== null && preg_match('/bytes=(\d+)-(\d*)/', $rangeHeader, $m)) {
-    $start  = (int)$m[1];
-    $end    = $m[2] !== '' ? (int)$m[2] : $fileSize - 1;
-    $end    = min($end, $fileSize - 1);
-    $length = $end - $start + 1;
-
-    http_response_code(206);
-    header('Content-Type: ' . $mimeType);
-    header('Content-Range: bytes ' . $start . '-' . $end . '/' . $fileSize);
-    header('Content-Length: ' . $length);
-    header('Accept-Ranges: bytes');
-
-    $fp = fopen($filePath, 'rb');
-    fseek($fp, $start);
-    $remaining = $length;
-    while ($remaining > 0 && !feof($fp)) {
-        $chunk = (int)min(65536, $remaining);
-        echo fread($fp, $chunk);
-        $remaining -= $chunk;
-        if (connection_aborted()) {
-            break;
-        }
+if ($rangeHeader !== null && preg_match('/^bytes=(\d+)-(\d*)$/', $rangeHeader, $rm) === 1) {
+    $start = (int)$rm[1];
+    $end   = $rm[2] !== '' ? min((int)$rm[2], $meta->size - 1) : $meta->size - 1;
+    if ($start > $end || $start >= $meta->size) {
+        http_response_code(416);
+        header('Content-Range: bytes */' . $meta->size);
+        exit;
     }
-    fclose($fp);
+    $isRange = true;
+}
+
+header('Content-Type: '   . $meta->contentType);
+header('Content-Length: ' . ($end - $start + 1));
+header('Accept-Ranges: bytes');
+header('ETag: "'          . $meta->etag . '"');
+
+if ($isRange) {
+    http_response_code(206);
+    header('Content-Range: bytes ' . $start . '-' . $end . '/' . $meta->size);
 } else {
     http_response_code(200);
-    header('Content-Type: ' . $mimeType);
-    header('Content-Length: ' . $fileSize);
-    header('Accept-Ranges: bytes');
-    readfile($filePath);
+}
+
+try {
+    $storage->streamRange($type, $key, $start, $end);
+} catch (\RuntimeException $e) {
+    error_log('[guest-stream] streamRange failed for ' . $type . '/' . $key . ': ' . $e->getMessage());
 }

@@ -532,7 +532,7 @@ use OpenApi\Attributes as OA;
     path: '/guest-stream.php',
     operationId: 'streamGuestVideo',
     summary: 'Stream an approved video for a guest (supports HTTP range requests)',
-    description: 'Streams video/mp4. Requires the nonce owner to be approved and the requested job_id to belong to the same event. Supports Range header for seeking.',
+    description: 'Streams the approved upload through MediaStorageService; Content-Type comes from the stored object. Requires the nonce owner to be approved and the requested job_id to belong to the same event. Supports Range header for seeking.',
     servers: [new OA\Server(url: '/api')],
     tags: ['guest'],
     parameters: [
@@ -540,11 +540,13 @@ use OpenApi\Attributes as OA;
         new OA\Parameter(name: 'job_id', in: 'query', required: true, schema: new OA\Schema(type: 'integer', minimum: 1)),
     ],
     responses: [
-        new OA\Response(response: 200, description: 'Full video stream (video/mp4)'),
+        new OA\Response(response: 200, description: 'Full media stream'),
         new OA\Response(response: 206, description: 'Partial content (range request)'),
         new OA\Response(response: 400, description: 'Invalid nonce or job_id'),
         new OA\Response(response: 403, description: 'Forbidden or gallery expired'),
         new OA\Response(response: 404, description: 'Video not found'),
+        new OA\Response(response: 416, description: 'Range not satisfiable'),
+        new OA\Response(response: 503, description: 'Storage backend unavailable'),
     ]
 )]
 #[OA\Post(

@@ -85,23 +85,17 @@ known issue at current scale; revisit if profiling shows it.
 This is a migration-window-only class and must not persist in the codebase beyond Tranche 2.
 Delete after Phase 11 step 9 backfill is verified complete.
 
-#### Route `api/guest-stream.php` through `MediaStorageService`
-**Current location:** `ansible/roles/docker/files/apache/webroot/api/guest-stream.php`
-**Gap:** Guest video streaming (`stream_url` returned by `guest-gallery.php` → `GET /guest-stream.php?nonce=…&job_id=…`)
-resolves `file_relpath` against the webroot and serves it with `is_file()` / `fopen()` /
-`readfile()`, including its own `Range` handling. It never calls `MediaStorageService`, so the
-Phase 4 claim that "the direct filesystem read path is closed" does not hold for this endpoint.
-`guest-gallery.php` already uses `MediaStorageService::make()->exists()` for thumbnails; only the
-stream path bypasses the service.
-**Impact:** Works in `local` mode today. In `azure_blob` mode guest streams return
-`404 file not found on disk` for any asset that exists only in Blob.
-**Action:** Replace the disk read with `MediaStorageService::make()->getMeta()` /
-`stream()` / `streamRange()` (same pattern as `media-stream.php`), deriving `type`/`key`
-from the asset `checksum_sha256` + extension instead of `file_relpath`.
-**Verification:** Add a `post_build_checks` task that requests a guest stream with a valid
-nonce and asserts `206` on a `Range: bytes=0-99` request; re-run it with
-`GIGHIVE_MEDIA_STORAGE_BACKEND=azure_blob` during Tranche 2.
-**When:** Before Phase 11 Blob cutover (Tranche 2).
+#### ~~Route `api/guest-stream.php` through `MediaStorageService`~~ — Done
+**Location:** `ansible/roles/docker/files/apache/webroot/api/guest-stream.php`
+**Resolution:** The endpoint no longer reads the webroot directly. It splits `file_relpath`
+(`{audio|video}/{sha256}.{ext}`) into type + key, then calls `MediaStorageService::make()->getMeta()`
+and `streamRange()` with the same Range handling as `media-stream.php` (200 / 206 / 416, ETag,
+`Content-Type` from the stored object instead of hard-coded `video/mp4`). Nonce auth and the
+approved-upload DB lookup are unchanged, so the iPhone app needs no change.
+**Verification:** `shared_gallery` role, "guest-stream playback" block: seeds an approved guest
+upload pointing at `smoke_test_audio_sha256` and asserts 200 (full GET), 206 with
+`Content-Range: bytes 0-99/…` and 416 (unsatisfiable range). Runs in `local` mode; re-enable for
+`azure_blob` once the smoke asset is backfilled to Blob (Tranche 2).
 
 #### Admin media tooling bypasses `MediaStorageService` (local paths)
 **Current location:** `admin/*.php`, `db/delete_media_files.php`

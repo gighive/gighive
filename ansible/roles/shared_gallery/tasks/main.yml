@@ -258,3 +258,136 @@
     status_code: 403
   changed_when: false
   tags: [shared_gallery, smoke, api]
+
+# --- guest-stream playback via MediaStorageService ---
+# Seeds an approved guest upload whose file_relpath points at the smoke-test audio asset
+# (seeded to the host by the docker role), then checks full, ranged and unsatisfiable
+# requests. Skipped when smoke_test_audio_sha256 is not defined. Local mode only until the
+# smoke asset is also present in Blob (Tranche 2).
+
+- name: guest-stream playback — positive checks with seeded approved upload
+  when:
+    - smoke_test_audio_sha256 is defined
+    - (gighive_media_storage_backend | default('local')) == 'local'
+  tags: [shared_gallery, smoke, api]
+  block:
+    - name: guest-stream playback — generate fixture nonce and job id
+      ansible.builtin.set_fact:
+        _sg_stream_nonce: "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"
+        _sg_stream_job_uuid: "sg-stream-{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_lowercase', 'digits']) }}"
+      no_log: true
+
+    - name: guest-stream playback — create fixture (event, token, approved upload, attribution)
+      community.docker.docker_container_exec:
+        container: "{{ mysql_container_name }}"
+        env:
+          MYSQL_PWD: "{{ mysql_root_password }}"
+        argv:
+          - mysql
+          - -h
+          - 127.0.0.1
+          - -u
+          - root
+          - "{{ mysql_database }}"
+          - -Nse
+          - >-
+            INSERT INTO events (tenant_id, event_key, event_date, org_name, event_type)
+              VALUES (1, UUID(), CURDATE(), 'SG_STREAM_SMOKE_TEST', 'band');
+            SET @sg_eid = LAST_INSERT_ID();
+            INSERT INTO event_upload_tokens (event_id, token_hash, expires_at)
+              VALUES (@sg_eid, SHA2(RANDOM_BYTES(32), 256), DATE_ADD(NOW(), INTERVAL 1 HOUR));
+            SET @sg_tid = LAST_INSERT_ID();
+            INSERT INTO upload_jobs (tenant_id, job_id, job_type, status, total_files, started_at,
+                                     label, file_relpath, moderation_status, approved_at)
+              VALUES (1, '{{ _sg_stream_job_uuid }}', 'qr_guest_upload', 'completed', 1, NOW(),
+                      'SG stream smoke', 'audio/{{ smoke_test_audio_sha256 }}.mp3', 'approved', NOW());
+            SET @sg_ujid = LAST_INSERT_ID();
+            INSERT INTO anon_upload_attributions (token_id, upload_job_id, display_name, tos_accepted_at, status_nonce)
+              VALUES (@sg_tid, '{{ _sg_stream_job_uuid }}', 'Ansible SG stream', NOW(), '{{ _sg_stream_nonce }}');
+            SELECT @sg_eid, @sg_ujid;
+      register: _sg_stream_fixture
+      changed_when: false
+      no_log: true
+
+    - name: guest-stream playback — parse fixture ids
+      ansible.builtin.set_fact:
+        _sg_stream_event_id: "{{ (_sg_stream_fixture.stdout | trim).split('\t')[0] }}"
+        _sg_stream_row_id: "{{ (_sg_stream_fixture.stdout | trim).split('\t')[1] }}"
+
+    - name: guest-stream playback — assert fixture rows were created
+      ansible.builtin.assert:
+        that:
+          - (_sg_stream_event_id | string) is regex('^[0-9]+$')
+          - (_sg_stream_row_id | string) is regex('^[0-9]+$')
+        fail_msg: "guest-stream fixture creation failed: stdout='{{ _sg_stream_fixture.stdout | default('') }}'"
+
+    - name: guest-stream playback — full GET returns 200 with storage metadata headers
+      ansible.builtin.uri:
+        url: "{{ gighive_base_url }}/api/guest-stream.php?nonce={{ _sg_stream_nonce }}&job_id={{ _sg_stream_row_id }}"
+        method: GET
+        validate_certs: "{{ gighive_validate_certs }}"
+        headers: "{{ _shared_gallery_host_header }}"
+        status_code: 200
+      register: _sg_stream_full
+      changed_when: false
+
+    - name: guest-stream playback — assert full GET headers
+      ansible.builtin.assert:
+        that:
+          - _sg_stream_full.content_type is match('^audio/mpeg')
+          - (_sg_stream_full.accept_ranges | default('')) == 'bytes'
+          - (_sg_stream_full.etag | default('')) | length > 0
+        fail_msg: >-
+          guest-stream full GET headers wrong: content_type='{{ _sg_stream_full.content_type | default('none') }}'
+          accept_ranges='{{ _sg_stream_full.accept_ranges | default('none') }}'
+          etag='{{ _sg_stream_full.etag | default('none') }}'
+
+    - name: guest-stream playback — Range bytes=0-99 returns 206
+      ansible.builtin.uri:
+        url: "{{ gighive_base_url }}/api/guest-stream.php?nonce={{ _sg_stream_nonce }}&job_id={{ _sg_stream_row_id }}"
+        method: GET
+        validate_certs: "{{ gighive_validate_certs }}"
+        headers: "{{ _shared_gallery_host_header | combine({'Range': 'bytes=0-99'}) }}"
+        status_code: 206
+      register: _sg_stream_range
+      changed_when: false
+
+    - name: guest-stream playback — assert 206 Content-Range and Content-Length
+      ansible.builtin.assert:
+        that:
+          - _sg_stream_range.content_range is defined
+          - _sg_stream_range.content_range is match('^bytes 0-99/[0-9]+$')
+          - (_sg_stream_range.content_length | string) == '100'
+        fail_msg: >-
+          guest-stream range response wrong: content_range='{{ _sg_stream_range.content_range | default('none') }}'
+          content_length='{{ _sg_stream_range.content_length | default('none') }}'
+
+    - name: guest-stream playback — unsatisfiable Range returns 416
+      ansible.builtin.uri:
+        url: "{{ gighive_base_url }}/api/guest-stream.php?nonce={{ _sg_stream_nonce }}&job_id={{ _sg_stream_row_id }}"
+        method: GET
+        validate_certs: "{{ gighive_validate_certs }}"
+        headers: "{{ _shared_gallery_host_header | combine({'Range': 'bytes=999999999999-'}) }}"
+        status_code: 416
+      changed_when: false
+
+  always:
+    - name: guest-stream playback — cleanup fixture rows
+      community.docker.docker_container_exec:
+        container: "{{ mysql_container_name }}"
+        env:
+          MYSQL_PWD: "{{ mysql_root_password }}"
+        argv:
+          - mysql
+          - -h
+          - 127.0.0.1
+          - -u
+          - root
+          - "{{ mysql_database }}"
+          - -Nse
+          - >-
+            DELETE FROM upload_jobs WHERE job_id = '{{ _sg_stream_job_uuid | default('none') }}';
+            DELETE FROM events WHERE event_id = {{ _sg_stream_event_id | default(0) | int }};
+      changed_when: false
+      failed_when: false
+      no_log: true

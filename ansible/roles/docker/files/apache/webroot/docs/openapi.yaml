@@ -709,7 +709,7 @@ paths:
       tags:
         - guest
       summary: 'Stream an approved video for a guest (supports HTTP range requests)'
-      description: 'Streams video/mp4. Requires the nonce owner to be approved and the requested job_id to belong to the same event. Supports Range header for seeking.'
+      description: 'Streams the approved upload through MediaStorageService; Content-Type comes from the stored object. Requires the nonce owner to be approved and the requested job_id to belong to the same event. Supports Range header for seeking.'
       operationId: streamGuestVideo
       parameters:
         -
@@ -729,7 +729,7 @@ paths:
             minimum: 1
       responses:
         '200':
-          description: 'Full video stream (video/mp4)'
+          description: 'Full media stream'
         '206':
           description: 'Partial content (range request)'
         '400':
@@ -738,6 +738,10 @@ paths:
           description: 'Forbidden or gallery expired'
         '404':
           description: 'Video not found'
+        '416':
+          description: 'Range not satisfiable'
+        '503':
+          description: 'Storage backend unavailable'
       servers:
         -
           url: /api
