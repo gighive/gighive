@@ -1,4 +1,14 @@
 ---
+- name: Refuse to enable AI worker when media is not on local disk
+  ansible.builtin.assert:
+    that: not (ai_worker_enabled | default(false) | bool)
+    fail_msg: >-
+      ai_worker_enabled is true but gighive_media_storage_backend is
+      '{{ gighive_media_storage_backend }}'. ai_worker reads media from local bind mounts and
+      would process nothing in Blob mode. Leave ai_worker_enabled at its default (off in
+      azure_blob mode) until ai_worker downloads from Blob (Phase 10 Option A).
+  when: (gighive_media_storage_backend | default('local')) != 'local'
+
 - name: Assert OPENAI_API_KEY is set when AI worker is enabled
   ansible.builtin.assert:
     that: openai_api_key is defined and openai_api_key | length > 0

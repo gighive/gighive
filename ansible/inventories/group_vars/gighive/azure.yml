@@ -24,8 +24,7 @@
 # azure_blob_container:     ""   # azurerm_storage_container.media.name
 # azure_identity_client_id: ""   # azurerm_user_assigned_identity.media.client_id
 
-# ai_worker safety gate — set false in Azure group vars until ai_worker is updated
-# to download blobs (Option A in Phase 10). Without this the ai_worker container
-# starts but silently processes no media after Phase 11 removes bind mounts.
-# Uncomment when activating Azure Blob mode (Phase 1 of Tranche 2).
-# ai_worker_enabled: false
+# ai_worker safety gate (Phase 10 Option B): ai_worker_enabled in gighive.yml defaults to
+# false whenever gighive_media_storage_backend is not 'local', and the ai_worker role fails
+# if it is forced on in Blob mode. Remove the gate once ai_worker downloads blobs (Option A).
+# (Setting ai_worker_enabled here would not take effect: gighive.yml loads after azure.yml.)
