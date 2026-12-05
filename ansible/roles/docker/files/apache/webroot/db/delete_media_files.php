@@ -4,7 +4,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 
 use Production\Api\Infrastructure\Database;
 use Production\Api\Repositories\AssetRepository;
-use PDO;
+use Production\Api\Services\MediaStorageService;
 
 $user = $_SERVER['PHP_AUTH_USER']
     ?? $_SERVER['REMOTE_USER']
@@ -114,11 +114,6 @@ $shaOk = static function (?string $sha): bool {
     return $sha !== '' && preg_match('/^[a-f0-9]{64}$/i', $sha) === 1;
 };
 
-$root = '/var/www/html';
-$audioDir = $root . '/audio';
-$videoDir = $root . '/video';
-$thumbDir = $videoDir . '/thumbnails';
-
 $dbHost = getenv('DB_HOST') ?: 'localhost';
 $dbName = getenv('MYSQL_DATABASE') ?: 'media_db';
 
@@ -131,6 +126,7 @@ try {
     $pdo = Database::createFromEnv();
 
     $assetsRepo = new AssetRepository($pdo);
+    $storage    = MediaStorageService::make();
 
     if ($user === 'uploader') {
         $assetIdToDelete = (int)$assetIds[0];
@@ -176,20 +172,23 @@ try {
             continue;
         }
 
-        $served    = $ext !== '' ? ($sha . '.' . $ext) : $sha;
-        $mediaPath = ($type === 'audio') ? ($audioDir . '/' . $served) : ($videoDir . '/' . $served);
-        $thumbPath = $thumbDir . '/' . $sha . '.png';
+        $served = $ext !== '' ? ($sha . '.' . $ext) : $sha;
 
-        if (is_file($mediaPath)) {
-            if (!@unlink($mediaPath)) {
-                $results['errors'][] = ['asset_id' => $id, 'error' => 'Failed to delete media file on disk'];
-                continue;
-            }
+        // delete() is a no-op for missing objects, matching the old is_file() guard.
+        try {
+            $storage->delete($type, $served);
+        } catch (Throwable $e) {
+            error_log('delete_media_files.php: media delete failed for asset ' . $id . ': ' . $e->getMessage());
+            $results['errors'][] = ['asset_id' => $id, 'error' => 'Failed to delete media file in storage'];
+            continue;
         }
 
-        if ($type === 'video' && is_file($thumbPath)) {
-            if (!@unlink($thumbPath)) {
-                $results['errors'][] = ['asset_id' => $id, 'error' => 'Failed to delete thumbnail on disk'];
+        if ($type === 'video') {
+            try {
+                $storage->delete('video/thumbnails', $sha . '.png');
+            } catch (Throwable $e) {
+                error_log('delete_media_files.php: thumbnail delete failed for asset ' . $id . ': ' . $e->getMessage());
+                $results['errors'][] = ['asset_id' => $id, 'error' => 'Failed to delete thumbnail in storage'];
                 continue;
             }
         }

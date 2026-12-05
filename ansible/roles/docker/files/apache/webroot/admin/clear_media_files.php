@@ -1,8 +1,12 @@
 <?php declare(strict_types=1);
 /**
- * clear_media_files.php — Deletes all media files from the audio, video, and thumbnail dirs
- * Admin-only endpoint for wiping files from disk (does NOT touch the database)
+ * clear_media_files.php — Deletes all audio, video, and thumbnail objects via MediaStorageService
+ * Admin-only endpoint for wiping media from storage (does NOT touch the database)
  */
+
+require_once __DIR__ . '/../vendor/autoload.php';
+
+use Production\Api\Services\MediaStorageService;
 
 /** ---- Access Gate: allow only Basic-Auth user 'admin' ---- */
 $user = $_SERVER['PHP_AUTH_USER']
@@ -26,57 +30,52 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
-/** ---- Azure Blob mode guard ---- */
-// In Azure Blob mode there are no local media directories to clear.
-// Full Blob-aware delete UI is a Phase 10 (Tranche 2) concern.
-$storageBackend = getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: 'local';
-if ($storageBackend === 'azure_blob') {
-    http_response_code(200);
-    header('Content-Type: application/json');
-    echo json_encode([
-        'success'       => true,
-        'total_deleted' => 0,
-        'message'       => 'Azure Blob mode: local media directories are not present; no files to clear. Use the Blob admin tools to manage media in Blob Storage.',
-    ]);
-    exit;
-}
-
-/** ---- Derive target dirs from MEDIA_LOCAL_* env vars (Phase 5: MEDIA_SEARCH_DIRS retired) ---- */
-$audioDir = rtrim(getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio', '/');
-$videoDir = rtrim(getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video', '/');
-$thumbDir = rtrim(getenv('MEDIA_LOCAL_THUMB_DIR') ?: '/var/www/html/video/thumbnails', '/');
-
-// Build the explicit list of paths to wipe
+/** ---- Delete media objects via MediaStorageService (local disk or Blob) ---- */
 $targets = [
-    'audio'      => $audioDir,
-    'video'      => $videoDir,
-    'thumbnails' => $thumbDir,
+    'audio'      => 'audio',
+    'video'      => 'video',
+    'thumbnails' => 'video/thumbnails',
 ];
-
-/** ---- Delete files ---- */
-error_log('clear_media_files.php: Starting file deletion across ' . count($targets) . ' path(s)');
 
 $counts = [];
 $errors = [];
 
-foreach ($targets as $label => $path) {
-    $counts[$label . '_files_deleted'] = 0;
+try {
+    $storage = MediaStorageService::make();
+} catch (Throwable $e) {
+    error_log('clear_media_files.php: storage init failed: ' . $e->getMessage());
+    http_response_code(500);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Storage Unavailable', 'message' => 'Media storage is not configured']);
+    exit;
+}
 
-    if (!is_dir($path)) {
-        error_log('clear_media_files.php: ' . $label . ' dir not found, skipping: ' . $path);
+error_log('clear_media_files.php: Starting deletion across ' . count($targets) . ' media type(s)');
+
+foreach ($targets as $label => $type) {
+    $counts[$label . '_files_deleted'] = 0;
+    $prefix = $type . '/';
+
+    try {
+        $keys = $storage->list($type);
+    } catch (Throwable $e) {
+        $errors[] = 'Failed to list ' . $label;
+        error_log('clear_media_files.php: list failed for ' . $label . ': ' . $e->getMessage());
         continue;
     }
 
-    $files = glob($path . '/*') ?: [];
-    foreach ($files as $file) {
-        if (!is_file($file)) {
-            continue; // skip subdirs (e.g. thumbnails/ when iterating video/)
+    foreach ($keys as $key) {
+        $name = substr($key, strlen($prefix));
+        // Blob listing is recursive: thumbnails are cleared under their own type
+        if ($name === '' || str_contains($name, '/')) {
+            continue;
         }
-        if (@unlink($file)) {
+        try {
+            $storage->delete($type, $name);
             $counts[$label . '_files_deleted']++;
-        } else {
-            $errors[] = 'Failed to delete: ' . basename($file) . ' (' . $label . ')';
-            error_log('clear_media_files.php: unlink failed for ' . $file);
+        } catch (Throwable $e) {
+            $errors[] = 'Failed to delete: ' . $name . ' (' . $label . ')';
+            error_log('clear_media_files.php: delete failed for ' . $key . ': ' . $e->getMessage());
         }
     }
 
