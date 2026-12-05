@@ -100,6 +100,16 @@
   failed_when: false
   when: ai_worker_enabled | default(false) | bool
 
+# Disabled (e.g. switched to azure_blob mode): remove a container left by an earlier enabled deploy,
+# so it does not keep claiming tagging jobs.
+- name: Remove ai-worker container when AI worker is disabled
+  community.docker.docker_container:
+    name: ai-worker
+    state: absent
+    force_kill: true
+  failed_when: false
+  when: not (ai_worker_enabled | default(false) | bool)
+
 - name: Deploy ai-worker container
   community.docker.docker_compose_v2:
     project_src: "{{ docker_dir }}"
