@@ -120,12 +120,14 @@ try {
 
 $__media_stats = null;
 $__media_disk = null;
+$__disk_paths = [];
 try {
-    $__media_stats = gighiveMediaStats(\Production\Api\Services\MediaStorageService::make());
+    $__mss = \Production\Api\Services\MediaStorageService::make();
+    $__media_stats = gighiveMediaStats($__mss);
+    // Local disk metrics only when media lives on local disk (localDirectory() is null for Blob)
+    $__disk_paths = array_filter([$__mss->localDirectory('audio'), $__mss->localDirectory('video')], fn($p) => $p !== null && is_dir($p));
+    unset($__mss);
 } catch (Throwable $__ignored) { unset($__ignored); }
-$__audioD = rtrim(getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio', '/');
-$__videoD = rtrim(getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video', '/');
-$__disk_paths = gighiveMediaOnLocalDisk() ? array_filter([$__audioD, $__videoD], fn($p) => is_dir($p)) : [];
 if (!empty($__disk_paths)) {
     $__disk_seen = [];
     foreach ($__disk_paths as $__dp) {
@@ -146,7 +148,6 @@ if (!empty($__disk_paths)) {
 } else {
     unset($__disk_paths);
 }
-unset($__audioD, $__videoD);
 
 $__os_cpu = null;
 $__container_cpu = null;

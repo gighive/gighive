@@ -2,7 +2,6 @@
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
-use Production\Api\Services\MediaBackend;
 use Production\Api\Services\MediaStorageService;
 
 /** Literal COUNT(*) query per stats-panel table (no SQL built from strings). */
@@ -49,12 +48,6 @@ function gighiveMediaStats(MediaStorageService $storage): array
         'bytes' => array_sum(array_column($media, 'bytes')),
     ];
     return $media;
-}
-
-/** Media disk usage only means something when media lives on local disk. */
-function gighiveMediaOnLocalDisk(): bool
-{
-    return (getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: MediaBackend::LOCAL) === MediaBackend::LOCAL;
 }
 
 /**

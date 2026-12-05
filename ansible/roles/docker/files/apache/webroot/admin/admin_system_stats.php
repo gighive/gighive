@@ -51,14 +51,15 @@ try {
     } catch (Throwable) {}
 
     // ── Media + disk stats ────────────────────────────────────────────────────
-    $media = null;
-    $disk  = null;
+    $media     = null;
+    $disk      = null;
+    $diskPaths = [];
     try {
-        $media = gighiveMediaStats(MediaStorageService::make());
+        $storage = MediaStorageService::make();
+        $media   = gighiveMediaStats($storage);
+        // Local disk metrics only when media lives on local disk (localDirectory() is null for Blob)
+        $diskPaths = array_filter([$storage->localDirectory('audio'), $storage->localDirectory('video')], fn($p) => $p !== null && is_dir($p));
     } catch (Throwable) {}
-    $audioD = rtrim(getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio', '/');
-    $videoD = rtrim(getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video', '/');
-    $diskPaths = gighiveMediaOnLocalDisk() ? array_filter([$audioD, $videoD], fn($p) => is_dir($p)) : [];
     if (!empty($diskPaths)) {
         $diskSeen = [];
         foreach ($diskPaths as $dp) {
