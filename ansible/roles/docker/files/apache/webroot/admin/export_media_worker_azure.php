@@ -31,17 +31,16 @@ if (!is_dir($jobDir)) {
 }
 
 require_once __DIR__ . '/admin_media_lib.php';
+require_once dirname(__DIR__) . '/vendor/autoload.php';
 
-$audioDir = '/var/www/html/audio';
-$videoDir = '/var/www/html/video';
+use Production\Api\Services\AzureBlobArchiveClient;
+use Production\Api\Services\MediaStorageService;
 
 try {
     set_time_limit(0);
 
-    $azAccount   = (string)getenv('AZURE_BLOB_ACCOUNT_NAME');
-    $azContainer = (string)getenv('AZURE_BLOB_CONTAINER');
-    $azSas       = (string)getenv('AZURE_BLOB_SAS_TOKEN');
-    if ($azAccount === '' || $azContainer === '' || $azSas === '') {
+    $archive = AzureBlobArchiveClient::fromEnv();
+    if ($archive === null) {
         writeJobStatus($jsonPath, [
             'success'       => true,
             'job_id'        => $jobId,
@@ -64,6 +63,7 @@ try {
         throw new RuntimeException('Invalid filelist.json content');
     }
 
+    $storage      = MediaStorageService::make();
     $rowCount     = count($rows);
     $batchPrefix  = date('Ymd-His') . '/' . $orgLabel;
     $fileUploaded = 0;
@@ -79,35 +79,29 @@ try {
             $skipped++;
             continue;
         }
-        $dir = match ($type) {
-            'audio' => $audioDir,
-            'video' => $videoDir,
-            default => null,
-        };
-        if ($dir === null) {
+        if ($type !== 'audio' && $type !== 'video') {
             $skipped++;
             continue;
         }
 
+        $sha          = strtolower($sha);
         $baseFilename = $ext !== '' ? ($sha . '.' . $ext) : $sha;
-        $filePath     = $dir . '/' . $baseFilename;
-
-        if (!is_file($filePath)) {
+        if (preg_match('/^[a-f0-9]{64}(\.[a-z0-9]{1,10})?$/', $baseFilename) !== 1
+            || !$storage->exists($type, $baseFilename)) {
             $skipped++;
             continue;
         }
 
-        $blobPath = 'gighive-export/' . $batchPrefix . '/' . $type . '/' . $baseFilename;
-        uploadBlobFromFile($filePath, $blobPath, $azAccount, $azContainer, $azSas);
+        $blobPath = AzureBlobArchiveClient::PREFIX . $batchPrefix . '/' . $type . '/' . $baseFilename;
+        exportObjectToArchive($storage, $archive, $type, $baseFilename, $blobPath, $jobDir);
         $fileUploaded++;
         $allUploaded++;
 
         if ($type === 'video') {
-            $thumbPath     = $videoDir . '/thumbnails/' . $sha . '.png';
             $thumbFilename = $sha . '.png';
-            if (is_file($thumbPath)) {
-                $thumbBlobPath = 'gighive-export/' . $batchPrefix . '/video/thumbnails/' . $thumbFilename;
-                uploadBlobFromFile($thumbPath, $thumbBlobPath, $azAccount, $azContainer, $azSas);
+            if ($storage->exists('video/thumbnails', $thumbFilename)) {
+                $thumbBlobPath = AzureBlobArchiveClient::PREFIX . $batchPrefix . '/video/thumbnails/' . $thumbFilename;
+                exportObjectToArchive($storage, $archive, 'video/thumbnails', $thumbFilename, $thumbBlobPath, $jobDir);
                 $allUploaded++;
             }
         }
@@ -143,7 +137,7 @@ try {
         exit(1);
     }
 
-    $blobPrefixKey = 'gighive-export/' . $batchPrefix . '/';
+    $blobPrefixKey = AzureBlobArchiveClient::PREFIX . $batchPrefix . '/';
     writeJobStatus($jsonPath, [
         'success'      => true,
         'job_id'       => $jobId,
@@ -176,53 +170,27 @@ try {
 }
 
 /**
- * Upload a local file to Azure Blob Storage via HTTP PUT (Blob REST API, SAS auth).
- * NEVER log or echo $url — it contains the SAS token.
- *
- * @throws RuntimeException on non-201 HTTP response or curl error
+ * Copy one media object to the archive. Local mode uploads straight from the media
+ * directory; otherwise the object is staged under $jobDir first.
  */
-function uploadBlobFromFile(
-    string $localPath,
+function exportObjectToArchive(
+    MediaStorageService $storage,
+    AzureBlobArchiveClient $archive,
+    string $type,
+    string $name,
     string $blobPath,
-    string $account,
-    string $container,
-    string $sas
+    string $jobDir
 ): void {
-    $encodedPath = implode('/', array_map('rawurlencode', explode('/', $blobPath)));
-    $url         = 'https://' . $account . '.blob.core.windows.net/' . $container . '/' . $encodedPath . '?' . $sas;
-
-    $fh = fopen($localPath, 'rb');
-    if ($fh === false) {
-        throw new RuntimeException('Cannot open file: ' . basename($localPath));
+    $localDir = $storage->localDirectory($type);
+    if ($localDir !== null) {
+        $archive->upload($blobPath, $localDir . '/' . $name);
+        return;
     }
-
-    $ch = curl_init();
+    $stage = $jobDir . 'stage_' . $name;
     try {
-        curl_setopt_array($ch, [
-            CURLOPT_URL            => $url,
-            CURLOPT_PUT            => true,
-            CURLOPT_INFILE         => $fh,
-            CURLOPT_INFILESIZE     => (int)filesize($localPath),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER     => [
-                'x-ms-blob-type: BlockBlob',
-                'x-ms-version: 2020-04-08',
-                'Content-Type: application/octet-stream',
-            ],
-            CURLOPT_TIMEOUT        => 0,
-            CURLOPT_FOLLOWLOCATION => false,
-        ]);
-        $body     = curl_exec($ch);
-        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $storage->download($type, $name, $stage);
+        $archive->upload($blobPath, $stage);
     } finally {
-        curl_close($ch);
-        fclose($fh);
-    }
-
-    if ($httpCode !== 201) {
-        $excerpt = substr((string)$body, 0, 500);
-        throw new RuntimeException(
-            'Azure PUT failed for ' . basename($localPath) . ': HTTP ' . $httpCode . ' — ' . $excerpt
-        );
+        @unlink($stage);
     }
 }

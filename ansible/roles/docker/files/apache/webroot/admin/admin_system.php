@@ -478,9 +478,8 @@ unset($__cpu_sample1, $__cgroup_usage1, $__sample_started_at, $__net_raw1);
       </div>
 
 <?php
-$__azure_available = (string)getenv('AZURE_BLOB_ACCOUNT_NAME') !== ''
-    && (string)getenv('AZURE_BLOB_CONTAINER')    !== ''
-    && (string)getenv('AZURE_BLOB_SAS_TOKEN')    !== '';
+require_once dirname(__DIR__) . '/vendor/autoload.php';
+$__azure_available = \Production\Api\Services\AzureBlobArchiveClient::fromEnv() !== null;
 ?>
       <div class="section-divider">
         <h2>Section E: Export Media Archive</h2>

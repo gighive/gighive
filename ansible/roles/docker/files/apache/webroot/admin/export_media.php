@@ -92,10 +92,7 @@ try {
 
 if ($mode === 'prepare') {
     if ($destination === 'azure') {
-        $azAccount   = (string)getenv('AZURE_BLOB_ACCOUNT_NAME');
-        $azContainer = (string)getenv('AZURE_BLOB_CONTAINER');
-        $azSas       = (string)getenv('AZURE_BLOB_SAS_TOKEN');
-        if ($azAccount === '' || $azContainer === '' || $azSas === '') {
+        if (\Production\Api\Services\AzureBlobArchiveClient::fromEnv() === null) {
             http_response_code(400);
             header('Content-Type: application/json');
             echo json_encode(['success' => false, 'error' => 'Azure credentials not configured']);

@@ -27,15 +27,14 @@ if (!is_dir($jobDir)) {
 require_once __DIR__ . '/admin_media_lib.php';
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
+use Production\Api\Services\AzureBlobArchiveClient;
 use Production\Api\Services\MediaStorageService;
 $exts         = loadMediaExtensions();
 $audioExtsSet = $exts['audioSet'];
 $videoExtsSet = $exts['videoSet'];
 
-$azAccount   = (string)getenv('AZURE_BLOB_ACCOUNT_NAME');
-$azContainer = (string)getenv('AZURE_BLOB_CONTAINER');
-$azSas       = (string)getenv('AZURE_BLOB_SAS_TOKEN');
-if ($azAccount === '' || $azContainer === '' || $azSas === '') {
+$archive = AzureBlobArchiveClient::fromEnv();
+if ($archive === null) {
     writeJobStatus($jsonPath, [
         'success'       => true,
         'job_id'        => $jobId,
@@ -125,7 +124,8 @@ try {
         } else {
             continue;
         }
-        if (preg_match('/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/', $basename) !== 1) {
+        if (preg_match('/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/', $basename) !== 1
+            || !AzureBlobArchiveClient::isValidKey($blobName)) {
             continue;
         }
 
@@ -137,7 +137,7 @@ try {
             if ($storage->exists($type, $basename)) {
                 $alreadyExists++;
             } else {
-                downloadBlobToFile($blobName, $stage, $azAccount, $azContainer, $azSas);
+                $archive->download($blobName, $stage, $size > 0 ? $size : null);
                 if ($mime === null) {
                     $detected = function_exists('mime_content_type') ? @mime_content_type($stage) : false;
                     $mime     = is_string($detected) && $detected !== '' ? $detected : 'application/octet-stream';
@@ -225,63 +225,4 @@ try {
         ],
     ]);
     exit(1);
-}
-
-/**
- * Download a single blob from Azure Blob Storage to a local file atomically.
- * NEVER log or echo $sas — it is a secret.
- * Writes to a .tmp file then renames to the final destination.
- * @throws RuntimeException on network error or non-200 HTTP response.
- */
-function downloadBlobToFile(
-    string $blobPath,
-    string $localDest,
-    string $account,
-    string $container,
-    string $sas
-): void {
-    $encodedPath = implode('/', array_map('rawurlencode', explode('/', $blobPath)));
-    $url         = 'https://' . $account . '.blob.core.windows.net/' . $container . '/' . $encodedPath . '?' . $sas;
-
-    $tmpPath = $localDest . '.tmp';
-    $fh = fopen($tmpPath, 'wb');
-    if ($fh === false) {
-        throw new RuntimeException('Cannot open tmp file for writing: ' . basename($localDest));
-    }
-
-    $ch = curl_init();
-    try {
-        curl_setopt_array($ch, [
-            CURLOPT_URL            => $url,
-            CURLOPT_FILE           => $fh,
-            CURLOPT_TIMEOUT        => 0,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_HTTPHEADER     => ['x-ms-version: 2020-04-08'],
-        ]);
-        $ok       = curl_exec($ch);
-        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $expected = (int)curl_getinfo($ch, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T);
-    } finally {
-        curl_close($ch);
-        $closed = fclose($fh);
-    }
-
-    if ($httpCode !== 200) {
-        @unlink($tmpPath);
-        throw new RuntimeException(
-            'Azure GET failed for ' . basename($blobPath) . ': HTTP ' . $httpCode
-        );
-    }
-
-    // A local write failure (e.g. disk full) after HTTP 200 must not pass as a complete file
-    clearstatcache(true, $tmpPath);
-    if ($ok === false || !$closed || ($expected >= 0 && (int)filesize($tmpPath) !== $expected)) {
-        @unlink($tmpPath);
-        throw new RuntimeException('Incomplete download for ' . basename($blobPath));
-    }
-
-    if (!rename($tmpPath, $localDest)) {
-        @unlink($tmpPath);
-        throw new RuntimeException('rename() failed for ' . basename($localDest));
-    }
 }

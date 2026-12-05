@@ -29,9 +29,11 @@ if (!is_dir($jobDir)) {
 }
 
 require_once __DIR__ . '/admin_media_lib.php';
+require_once dirname(__DIR__) . '/vendor/autoload.php';
 
-$audioDir = '/var/www/html/audio';
-$videoDir = '/var/www/html/video';
+use Production\Api\Services\MediaStorageService;
+
+$stageDir = $jobDir . 'stage/';
 
 try {
     set_time_limit(0);
@@ -45,6 +47,28 @@ try {
     if (!is_array($rows)) {
         throw new RuntimeException('Invalid filelist.json content');
     }
+
+    // tar reads from local directories. Local mode (standard layout): the media dirs
+    // themselves. Otherwise each file is downloaded into $stageDir first.
+    $storage  = MediaStorageService::make();
+    $audioDir = $storage->localDirectory('audio');
+    $videoDir = $storage->localDirectory('video');
+    $staged   = $audioDir === null || $videoDir === null
+        || $storage->localDirectory('video/thumbnails') !== $videoDir . '/thumbnails';
+    if ($staged) {
+        $audioDir = $stageDir . 'audio';
+        $videoDir = $stageDir . 'video';
+        foreach ([$audioDir, $videoDir . '/thumbnails'] as $d) {
+            if (!is_dir($d) && !mkdir($d, 0700, true)) {
+                throw new RuntimeException('Cannot create staging directory');
+            }
+        }
+    }
+    $fetch = static function (string $type, string $name, string $dest) use ($storage, $staged): void {
+        if ($staged) {
+            $storage->download($type, $name, $dest);
+        }
+    };
 
     $skipped        = 0;
     $bytesAdded    = 0;
@@ -73,15 +97,18 @@ try {
             continue;
         }
 
+        $sha      = strtolower($sha);
         $filename = $ext !== '' ? ($sha . '.' . $ext) : $sha;
-        $filePath = $dir . '/' . $filename;
-
-        if (!is_file($filePath)) {
+        $meta     = preg_match('/^[a-f0-9]{64}(\.[a-z0-9]{1,10})?$/', $filename) === 1
+            ? $storage->getMeta($type, $filename)
+            : null;
+        if ($meta === null) {
             $skipped++;
             continue;
         }
+        $fetch($type, $filename, $dir . '/' . $filename);
 
-        $fileSize = (int)filesize($filePath);
+        $fileSize = $meta->size;
         if ($type === 'audio') {
             $audioFiles[]          = $filename;
             $fileSizeMap[$filename] = $fileSize;
@@ -89,9 +116,10 @@ try {
             $videoFiles[]          = $filename;
             $fileSizeMap[$filename] = $fileSize;
             $thumbRel  = 'thumbnails/' . $sha . '.png';
-            $thumbPath = $videoDir . '/' . $thumbRel;
-            if (is_file($thumbPath)) {
-                $thumbSize              = (int)filesize($thumbPath);
+            $thumbMeta = $storage->getMeta('video/thumbnails', $sha . '.png');
+            if ($thumbMeta !== null) {
+                $fetch('video/thumbnails', $sha . '.png', $videoDir . '/' . $thumbRel);
+                $thumbSize              = $thumbMeta->size;
                 $thumbnailFiles[]       = $thumbRel;
                 $fileSizeMap[$thumbRel] = $thumbSize;
                 $bytesAdded            += $thumbSize;
@@ -163,9 +191,10 @@ try {
         ]);
     });
 
-    // Cleanup filelists regardless of tar outcome
+    // Cleanup filelists and staged copies regardless of tar outcome
     @unlink($audioListPath);
     @unlink($videoListPath);
+    removeExportStage($stageDir);
 
     if ($result['exit_code'] !== 0) {
         @unlink($archivePath);
@@ -194,6 +223,7 @@ try {
     @unlink($archivePath);
     @unlink($audioListPath);
     @unlink($videoListPath);
+    removeExportStage($stageDir);
     writeJobStatus($jsonPath, [
         'success'       => true,
         'job_id'        => $jobId,
@@ -205,4 +235,18 @@ try {
         ],
     ]);
     exit(1);
+}
+
+/** Remove the staging tree (audio/, video/, video/thumbnails/) under the job dir. */
+function removeExportStage(string $stageDir): void
+{
+    foreach (['audio', 'video/thumbnails', 'video'] as $sub) {
+        foreach (glob($stageDir . $sub . '/*') ?: [] as $f) {
+            if (is_file($f)) {
+                @unlink($f);
+            }
+        }
+        @rmdir($stageDir . $sub);
+    }
+    @rmdir($stageDir);
 }

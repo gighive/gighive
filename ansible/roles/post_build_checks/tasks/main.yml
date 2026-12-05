@@ -1073,6 +1073,54 @@
 # Phase 2 — Storage abstraction layer checks
 # ============================================================
 
+# --- T-40 / T-41: SAS archive helpers retired (Azure mode only) ---
+# grep rc: 1 = not found (pass), 0 = found (fail), 2 = path missing (fail — fix the check).
+
+- name: "[T-40] No uploadBlobFromFile() SAS helper remains"
+  ansible.builtin.command: >
+    docker exec -i "{{ apache_container_name }}"
+      grep -rl --include=*.php "uploadBlobFromFile" /var/www/html/admin /var/www/html/src
+  register: export_sas_helper
+  changed_when: false
+  failed_when: export_sas_helper.rc != 1
+  when: gighive_media_storage_backend == 'azure_blob'
+  tags: [smoke, media_storage]
+
+- name: "[T-41] No downloadBlobToFile() SAS helper remains"
+  ansible.builtin.command: >
+    docker exec -i "{{ apache_container_name }}"
+      grep -rl --include=*.php "downloadBlobToFile" /var/www/html/admin /var/www/html/src
+  register: import_sas_helper
+  changed_when: false
+  failed_when: import_sas_helper.rc != 1
+  when: gighive_media_storage_backend == 'azure_blob'
+  tags: [smoke, media_storage]
+
+# --- T-42: no direct media-directory paths outside the storage backends (Azure mode only) ---
+# Matches filesystem paths only; /video/thumbnails/<sha>.png URL strings are public routes.
+
+- name: "[T-42] List files with direct media-directory paths"
+  ansible.builtin.command: >
+    docker exec -i "{{ apache_container_name }}"
+      sh -c 'grep -rlE --include=*.php
+        "MEDIA_LOCAL_(AUDIO|VIDEO|THUMB)_DIR|/var/www/html/(audio|video)"
+        /var/www/html/admin /var/www/html/db /var/www/html/src
+        | grep -vE "/(LocalMediaBackend|MediaStorageService|TusUploadConfig|OpenApi)\.php$" || true'
+  register: media_path_files
+  changed_when: false
+  when: gighive_media_storage_backend == 'azure_blob'
+  tags: [smoke, media_storage]
+
+- name: "[T-42] Assert no direct media-directory paths remain"
+  ansible.builtin.assert:
+    that:
+      - media_path_files.stdout | trim == ""
+    fail_msg: >
+      Direct media paths still used in: {{ media_path_files.stdout_lines | join(', ') }}.
+      These must go through MediaStorageService in Azure mode.
+  when: gighive_media_storage_backend == 'azure_blob'
+  tags: [smoke, media_storage]
+
 # --- T-71: PHP syntax check on all Phase 2 service files ---
 
 - name: "[T-71] PHP syntax check all Phase 2 service files"

@@ -4982,6 +4982,11 @@ See T-13 YAML above.
 > `MediaStorageService.php` (local backend wiring), `TusUploadConfig.php` (local TUS config),
 > `OpenApi.php` (documentation strings). `db/delete_media_files.php` and the manifest files build
 > paths differently and are covered by T-38 / manual checks.
+>
+> The pattern matches filesystem paths only. An earlier draft also matched `/video/thumbnails`,
+> which flags the public `/video/thumbnails/<sha>.png` URL strings in `db/` views and
+> `MediaController` (not disk access). Local-only code (disk metrics, `tar -C`) gets its
+> directory from `MediaStorageService::localDirectory()`. T-40–T-42 are in `post_build_checks`.
 
 ```yaml
 # Add to post_build_checks/tasks/main.yml
@@ -4989,7 +4994,7 @@ See T-13 YAML above.
   ansible.builtin.command: >
     docker exec -i "&#123;&#123; apache_container_name &#125;&#125;"
       sh -c 'grep -rlE --include=*.php
-        "MEDIA_LOCAL_(AUDIO|VIDEO|THUMB)_DIR|/var/www/html/(audio|video)|/video/thumbnails"
+        "MEDIA_LOCAL_(AUDIO|VIDEO|THUMB)_DIR|/var/www/html/(audio|video)"
         /var/www/html/admin /var/www/html/db /var/www/html/src
         | grep -vE "/(LocalMediaBackend|MediaStorageService|TusUploadConfig|OpenApi)\.php$" || true'
   register: media_path_files

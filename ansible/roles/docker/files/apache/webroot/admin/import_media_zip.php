@@ -104,10 +104,9 @@ $videoExtsSet = $exts['videoSet'];
 // ─────────────────────────────────────────────────────────────────────────────
 if ($mode === 'prepare') {
     if ($source === 'azure') {
-        $azAccount   = (string)getenv('AZURE_BLOB_ACCOUNT_NAME');
-        $azContainer = (string)getenv('AZURE_BLOB_CONTAINER');
-        $azSas       = (string)getenv('AZURE_BLOB_SAS_TOKEN');
-        if ($azAccount === '' || $azContainer === '' || $azSas === '') {
+        require_once dirname(__DIR__) . '/vendor/autoload.php';
+        $archive = \Production\Api\Services\AzureBlobArchiveClient::fromEnv();
+        if ($archive === null) {
             http_response_code(400);
             header('Content-Type: application/json');
             echo json_encode(['success' => false, 'error' => 'Azure credentials not configured']);
@@ -121,22 +120,21 @@ if ($mode === 'prepare') {
             exit;
         }
         $prefix = ltrim(rtrim($prefix, '/'), '/') . '/';
+        if (!\Production\Api\Services\AzureBlobArchiveClient::isValidKey($prefix)) {
+            http_response_code(400);
+            header('Content-Type: application/json');
+            echo json_encode(['success' => false, 'error' => 'Blob prefix must be under gighive-export/ (letters, digits, . _ - only)']);
+            exit;
+        }
 
         set_time_limit(0);
 
         try {
-            $allBlobs = listAzureBlobs($azAccount, $azContainer, $azSas, $prefix);
+            $allBlobs = $archive->list($prefix);
         } catch (RuntimeException $e) {
             http_response_code(502);
             header('Content-Type: application/json');
             echo json_encode(['success' => false, 'error' => 'Azure list failed: ' . $e->getMessage()]);
-            exit;
-        }
-
-        if ($allBlobs === null) {
-            http_response_code(502);
-            header('Content-Type: application/json');
-            echo json_encode(['success' => false, 'error' => 'Failed to list blobs from Azure (invalid XML response)']);
             exit;
         }
 
@@ -172,7 +170,7 @@ if ($mode === 'prepare') {
         if ($audioCount + $videoCount === 0) {
             http_response_code(400);
             header('Content-Type: application/json');
-            echo json_encode(['success' => false, 'error' => 'No importable blobs found under prefix — check prefix or SAS Read+List permissions']);
+            echo json_encode(['success' => false, 'error' => 'No importable blobs found under prefix — check prefix or the managed identity Storage Blob Data role']);
             exit;
         }
 
@@ -565,53 +563,3 @@ header('Content-Type: application/json');
 echo json_encode(['success' => false, 'error' => 'Invalid mode; expected "prepare" or "start"']);
 exit;
 
-/**
- * List all blobs under $prefix from Azure Blob Storage (paginated).
- * NEVER log or echo $sas — it is a secret.
- * Returns null on XML parse failure; array of {blob_name, size} rows on success.
- * @throws RuntimeException on HTTP error from Azure.
- */
-function listAzureBlobs(string $account, string $container, string $sas, string $prefix): ?array
-{
-    $results = [];
-    $marker  = '';
-    do {
-        $params = ['restype' => 'container', 'comp' => 'list', 'prefix' => $prefix];
-        if ($marker !== '') $params['marker'] = $marker;
-        $url = 'https://' . $account . '.blob.core.windows.net/' . $container . '?' . http_build_query($params) . '&' . $sas;
-
-        $ch = curl_init();
-        curl_setopt_array($ch, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT        => 60,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_HTTPHEADER     => ['x-ms-version: 2020-04-08'],
-        ]);
-        $body     = curl_exec($ch);
-        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        if ($httpCode !== 200 || !is_string($body)) {
-            throw new RuntimeException('Azure List failed: HTTP ' . $httpCode);
-        }
-
-        libxml_use_internal_errors(true);
-        $xml = simplexml_load_string($body);
-        libxml_clear_errors();
-        if ($xml === false) {
-            return null;
-        }
-
-        foreach ($xml->Blobs->Blob ?? [] as $blob) {
-            $results[] = [
-                'blob_name' => (string)$blob->Name,
-                'size'      => (int)(string)$blob->Properties->{'Content-Length'},
-            ];
-        }
-
-        $marker = (string)($xml->NextMarker ?? '');
-    } while ($marker !== '');
-
-    return $results;
-}
