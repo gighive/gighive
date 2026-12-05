@@ -158,6 +158,19 @@ final class MediaStorageService
         return $thumbKey;
     }
 
+    /**
+     * Local directory holding $type ('audio' | 'video' | 'video/thumbnails') when media is
+     * stored on local disk; null for Blob and fallback backends. For local-only work
+     * (disk-space metrics, tar -C) — reads and writes still go through this service.
+     */
+    public function localDirectory(string $type): ?string
+    {
+        if (!$this->backend instanceof LocalMediaBackend) {
+            return null;
+        }
+        return dirname($this->backend->pathFor($this->qualifiedKey($type, '_')));
+    }
+
     // ── private ──────────────────────────────────────────────────────────────
 
     /**

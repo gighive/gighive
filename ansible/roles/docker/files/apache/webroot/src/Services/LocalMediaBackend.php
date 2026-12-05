@@ -192,6 +192,12 @@ final class LocalMediaBackend implements MediaStorageBackendInterface
         return $keys;
     }
 
+    /** Absolute filesystem path for a fully-qualified media key. */
+    public function pathFor(string $key): string
+    {
+        return $this->resolvePath($key);
+    }
+
     // ── private ──────────────────────────────────────────────────────────────
 
     /**
