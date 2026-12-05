@@ -4802,7 +4802,7 @@ The `azure.yml` group vars file is version-controlled but the storage account na
 | Import/export helpers | Media-side reads/writes delegate to `MediaStorageService`. The `gighive-export/` archive side cannot (see design fix 3 below); replace the SAS helpers `uploadBlobFromFile`/`downloadBlobToFile` with a Managed Identity archive client |
 | Media library delete (`db/delete_media_files.php`) | Replace `is_file()` + `unlink()` of media file and thumbnail with `MediaStorageService::delete()` for both keys (both backends are no-op on missing, matching today's `is_file()` guard) |
 | `mysqlPrep_normalized.py` / ffprobe | This tool probes local files for duration/media info. In Blob-backed mode it has no local path. The plan for this tool is: download to a temp path → probe → delete. The ffprobe probe step is not on the critical upload path; it can be deferred or run asynchronously |
-| Catalog scan tools | Catalog scan walks `MEDIA_SEARCH_DIRS` on disk. These must be updated to enumerate blobs via `MediaStorageService::list()` rather than scanning a local directory |
+| Catalog scan tools | No change needed. Re-checked 2026-12-05: no `admin/*catalog*` file calls `glob()`, `scandir()`, `RecursiveDirectoryIterator` or reads `MEDIA_SEARCH_DIRS`; the scan does not walk server disk |
 | Probe job queue monitor | Add admin panel row showing `probe_jobs` queue depth by status (`queued`, `running`, `failed`); allow re-queue of failed jobs via the UI; query: `SELECT status, COUNT(*) FROM probe_jobs GROUP BY status` |
 
 #### Phase 10 — required design fixes (audit 2026-12-05)
@@ -4839,12 +4839,89 @@ not cover. Each must land in Phase 10, before Phase 11 enables `azure_blob`.
    streams `ZipArchive::getStream()` straight to the final path. Extract each entry to a temp file
    in the job dir, `put()`, then `unlink()` the temp file. Local mode briefly uses 2× disk per file.
 
-Also in scope (missing from the 9-file table): `admin/admin_system_stats.php` (`glob()` +
-`filesize()` media counts → `list()` + `getMeta()`) and `db/delete_media_files.php` (row above).
+#### Phase 10 — additional fixes (re-audit 2026-12-05)
+
+A second pass found direct media-path access that the five fixes above and the file table did not
+cover. Each must also land in Phase 10.
+
+6. **iPhone import must probe the staging file, not the destination.** `iphone_import_worker.php`
+   copies to `/var/www/html/{video|audio}/{sha256}.{ext}` and then calls
+   `UnifiedIngestionCore::ingestComplete($assetId, $destPath, …)`, which runs ffprobe and thumbnail
+   generation on `$destPath`. In `azure_blob` mode that path does not exist. Fix: call
+   `ingestComplete()` with the staging path (`$f['path']`) and `put()` the media through
+   `MediaStorageService` (with `exists()` first, fix 4).
+
+7. **Thumbnail generation must go through the service.**
+   `MediaProbeService::generateVideoThumbnail()` hard-codes `webroot/video/thumbnails/{sha256}.png`
+   (mkdir + ffmpeg output + `file_exists()` skip). Every `ingestComplete()` caller uses it. Fix:
+   check `exists('video/thumbnails', '{sha256}.png')`, have
+   ffmpeg write to a temp file in the job/temp dir, then `putThumbnail()` and `unlink()` the temp file.
+
+8. **Zip import thumbnails.** `import_media_zip_worker.php` copies extracted
+   `thumbnails/*.png` to the hard-coded `/var/www/html/video/thumbnails`. Fix: validate the name
+   inline (`^[a-f0-9]{64}\.png$`), `exists()` → `putThumbnail()` from the extracted file, keeping the
+   current skip-if-exists count. Same change in `import_media_zip_worker_azure.php`.
+
+9. **`admin/admin_system.php` media stats.** The page has its own copy of the stats scan
+   (`MEDIA_LOCAL_*_DIR` + `glob()` + `filesize()`, and `stat()` for the disk panel). Fix: same as
+   `admin_system_stats.php` — `list()` + `getMeta()`, and hide the VM disk panel in Azure mode.
+   Backup/archive file listings on the page are local job/backup files and stay on disk.
+
+10. **`admin/import_media_zip.php` preflight.** It checks `disk_free_space('/var/www/html')` in
+    addition to the temp dir. In `azure_blob` mode that measures the VM disk, not the destination.
+    Fix: in Azure mode check only the temp/job dir (which must hold the extracted entry staged by
+    fix 5); keep both checks in local mode.
+
+11. **`ai_worker` (blocks Phase 11 step 10, not the admin path).** Line ~2304 assigns
+    "Option A (Blob download)" to Phase 10, but nothing above covered it. Phase 10 must deliver
+    either Option A (download to `/data/ai_assets/tmp/` before analysis) or Option B
+    (`ai_worker_enabled: false` in Azure group_vars) — see the `ai_worker` section under the role
+    impact audit.
+
+12. **End-to-end tests before migrating imports.** The Playwright full regression already covers
+    export, clear media files, import from folder and single upload. Zip import and iPhone import
+    only have progress-rendering tests. Add one end-to-end check for each (fixture in, assert
+    counts + files present via `exists()`) in local mode before changing those workers, so the
+    migration is checked against today's behaviour.
+
+Also in scope (missing from the original 9-file table): `admin/admin_system_stats.php` (`glob()` +
+`filesize()` media counts → `list()` + `getMeta()`), `db/delete_media_files.php` (row above),
+`admin/admin_system.php` (fix 9) and `admin/import_media_zip.php` (fix 10).
+
+#### Phase 10 — SonarCloud guardrails
+
+`gighive_gighive` is scanned on every PR to master with the *Sonar way comprehensive* PHP profile,
+including taint rules (`phpsecurity:S2083` path injection, `S2076` command injection, `S6350`
+argument injection, `S5145` log injection, `S5144` SSRF). None of the fixes above needs a pattern
+those rules flag, provided the implementation keeps to the following:
+
+| Change | Rule to watch | Guardrail |
+|---|---|---|
+| ffprobe/ffmpeg on staging/temp paths (fixes 6, 7) | `S2076`, `S6350` | Keep `escapeshellarg()` (as `MediaProbeService` does today); paths are absolute, so cannot be parsed as options |
+| Thumbnail / zip entry names to storage keys (fixes 7, 8) | `S2083` | Validate inline in the same file (`^[a-f0-9]{64}\.(png\|mp3\|mp4…)$`) before `put()`/`putThumbnail()`. Sonar does not credit validation in shared helpers |
+| Temp files and dirs | `php:S2612` | Create with `0700`/`0775` as today; no `chmod()` granting write to others. (`php:S5443` is not active) |
+| `download()`, block upload (fixes 1, 2) | `php:S4830` | Leave curl TLS verification on, as `AzureBlobRestClient` does |
+| Archive client Managed Identity (fix 3) | `php:S5332` | Reuse `AzureIdentityTokenCache` for the IMDS `http://169.254.169.254` call (it raises no hotspot today); no new `http://` literals |
+| `error_log()` of paths/names | `S5145` | Log only values derived from the job dir or validated keys, not raw request input |
+
+#### Phase 10 — existing SonarCloud findings to fix while in these files
+
+Both findings are open on master (2026-12-05) in files Phase 10 edits:
+
+1. **`admin/export_media.php:247` — `phpsecurity:S6350` (argument injection).** `$_POST['org_name']`
+   is trimmed and passed to the worker as `--org=` + `escapeshellarg($orgFilter)`. The worker only
+   uses it as an archive label after `preg_replace('/[^a-zA-Z0-9_\-]/', '_', …)`. Fix: sanitise in
+   `export_media.php` itself with the same regex before building the command (or write the label to
+   the job's `status.json` and drop the `--org` argument), so no request value reaches `exec()`.
+2. **`admin/admin_system.php:112` — `php:S2077` (SQL built by string formatting).** The table
+   counts run `"SELECT COUNT(*) FROM `{$__tbl}`"` over a hard-coded allow-list, so the value is not
+   user-controlled, but Sonar cannot tell. Fix: replace the loop with a constant map of literal
+   queries (`'events' => 'SELECT COUNT(*) FROM `events`'`, …) and run those, so no SQL string is
+   built from a variable.
 
 #### Validation Checklist — Phase 10
 
-*4 of 9 automated (`post_build_checks`); 5 manual. Admin UI visual checks and functional tests (import/export, delete, re-queue) require interactive sessions.*
+*4 of 9 automated (`post_build_checks`); 5 manual. T-40–T-42 corrected 2026-12-05 (wrong paths/helper names made them pass vacuously). Admin UI visual checks and functional tests (import/export, delete, re-queue) require interactive sessions.*
 
 ---
 
@@ -4862,66 +4939,71 @@ Also in scope (missing from the 9-file table): `admin/admin_system_stats.php` (`
 
 See T-13 YAML above.
 
-**T-40 [post_build_checks]** — Import worker no longer contains a direct `uploadBlobFromFile()` call.
+**T-40 [post_build_checks]** — No `uploadBlobFromFile()` SAS helper remains (export side; replaced by the Managed Identity archive client, design fix 3).
 > *Lifecycle: **phase gate (Tranche 2)** — remove from `post_build_checks` at Tranche 2 cleanup; one-time code structure check; the abstraction is stable once confirmed.*
 
 ```yaml
 # Add to post_build_checks/tasks/main.yml
-- name: "[T-40] import_media_zip_worker_azure.php has no direct uploadBlobFromFile() call"
+# Searches the whole admin/src tree so the check still works if the _azure workers are renamed.
+# grep rc: 1 = not found (pass), 0 = found (fail), 2 = path missing (fail — fix the check).
+- name: "[T-40] No uploadBlobFromFile() SAS helper remains"
   ansible.builtin.command: >
     docker exec -i "&#123;&#123; apache_container_name &#125;&#125;"
-      grep -l "uploadBlobFromFile"
-        /var/www/html/src/import_media_zip_worker_azure.php
-  register: import_direct_call
+      grep -rl --include=*.php "uploadBlobFromFile" /var/www/html/admin /var/www/html/src
+  register: export_sas_helper
   changed_when: false
-  failed_when: import_direct_call.rc == 0
+  failed_when: export_sas_helper.rc != 1
   when: gighive_media_storage_backend == 'azure_blob'
   tags: [smoke, media_storage]
-  # rc=1 means grep found nothing — which is the passing state
 ```
 
-**T-41 [post_build_checks]** — Export worker no longer contains a direct `downloadBlobToFile()` call.
+**T-41 [post_build_checks]** — No `downloadBlobToFile()` SAS helper remains (import side).
 > *Lifecycle: **phase gate (Tranche 2)** — remove from `post_build_checks` at Tranche 2 cleanup; same rationale as T-40.*
 
 ```yaml
 # Add to post_build_checks/tasks/main.yml
-- name: "[T-41] export_media_worker_azure.php has no direct downloadBlobToFile() call"
+- name: "[T-41] No downloadBlobToFile() SAS helper remains"
   ansible.builtin.command: >
     docker exec -i "&#123;&#123; apache_container_name &#125;&#125;"
-      grep -l "downloadBlobToFile"
-        /var/www/html/src/export_media_worker_azure.php
-  register: export_direct_call
+      grep -rl --include=*.php "downloadBlobToFile" /var/www/html/admin /var/www/html/src
+  register: import_sas_helper
   changed_when: false
-  failed_when: export_direct_call.rc == 0
+  failed_when: import_sas_helper.rc != 1
   when: gighive_media_storage_backend == 'azure_blob'
   tags: [smoke, media_storage]
 ```
 
-**T-42 [post_build_checks]** — No `glob()` calls remain in the catalog scan path for media files.
-> *Lifecycle: **phase gate (Tranche 2)** — remove from `post_build_checks` at Tranche 2 cleanup; one-time code structure check; the catalog scan is stable once confirmed.*
+**T-42 [post_build_checks]** — No direct media-directory paths remain outside the storage backends.
+> *Lifecycle: **phase gate (Tranche 2)** — remove from `post_build_checks` at Tranche 2 cleanup; one-time code structure check.*
+>
+> The media `glob()` calls live in `admin/`, not `src/`, and some use a variable (`glob($__mpath . '/*')`),
+> so grepping `glob(` lines for "audio|video" misses them. This check looks for the media directory
+> env vars and hard-coded paths instead. Allowed files: `LocalMediaBackend.php`,
+> `MediaStorageService.php` (local backend wiring), `TusUploadConfig.php` (local TUS config),
+> `OpenApi.php` (documentation strings). `db/delete_media_files.php` and the manifest files build
+> paths differently and are covered by T-38 / manual checks.
 
 ```yaml
 # Add to post_build_checks/tasks/main.yml
-# Adjust the path pattern to match the actual catalog scan file(s) in this codebase
-- name: "[T-42] No glob() calls scanning media directories in catalog code"
+- name: "[T-42] List files with direct media-directory paths"
   ansible.builtin.command: >
     docker exec -i "&#123;&#123; apache_container_name &#125;&#125;"
-      sh -lc 'grep -rn "glob(" /var/www/html/src/
-        | grep -v "vendor/"
-        | grep -i "audio\|video\|media"
-        | wc -l'
-  register: catalog_glob_count
+      sh -c 'grep -rlE --include=*.php
+        "MEDIA_LOCAL_(AUDIO|VIDEO|THUMB)_DIR|/var/www/html/(audio|video)|/video/thumbnails"
+        /var/www/html/admin /var/www/html/db /var/www/html/src
+        | grep -vE "/(LocalMediaBackend|MediaStorageService|TusUploadConfig|OpenApi)\.php$" || true'
+  register: media_path_files
   changed_when: false
   when: gighive_media_storage_backend == 'azure_blob'
   tags: [smoke, media_storage]
 
-- name: "[T-42] Assert no media glob() calls remain"
+- name: "[T-42] Assert no direct media-directory paths remain"
   ansible.builtin.assert:
     that:
-      - catalog_glob_count.stdout | trim == "0"
+      - media_path_files.stdout | trim == ""
     fail_msg: >
-      &#123;&#123; catalog_glob_count.stdout | trim &#125;&#125; glob() call(s) referencing media paths found.
-      Catalog scan must use MediaStorageService::list() in Azure mode.
+      Direct media paths still used in: &#123;&#123; media_path_files.stdout_lines | join(', ') &#125;&#125;.
+      These must go through MediaStorageService in Azure mode.
   when: gighive_media_storage_backend == 'azure_blob'
   tags: [smoke, media_storage]
 ```
@@ -5002,7 +5084,7 @@ reference `MEDIA_SEARCH_DIRS`. Those files either hardcode container paths
 
 No database loading, import, catalog, or DB initialization functions are affected.
 
-#### Phase 11 (Azure-only mode) impact — 11 files affected
+#### Phase 11 (Azure-only mode) impact — 13 files affected
 
 When `GIGHIVE_MEDIA_STORAGE_BACKEND=azure_blob` the local media bind mounts are removed
 from compose. Every admin file that reads from or writes to `/var/www/html/audio` or
@@ -5021,6 +5103,8 @@ from compose. Every admin file that reads from or writes to `/var/www/html/audio
 | `clear_media_files.php` | `glob()` + `unlink()` on audio/video/thumbnails dirs | **Already guarded** — exits cleanly as no-op when `azure_blob` | Yes |
 | `db/delete_media_files.php` *(added 2026-12-05)* | `is_file()` + `unlink()` of media file and thumbnail | Delete removes DB rows but leaves the Blob objects behind | No |
 | `admin_system_stats.php` *(added 2026-12-05)* | `glob()` + `filesize()` media counts; `disk_free_space()` | Media stats show 0 files / 0 bytes | No |
+| `admin_system.php` *(added 2026-12-05)* | Own copy of the stats scan: `MEDIA_LOCAL_*_DIR` + `glob()` + `filesize()`; `stat()` for disk panel | Media stats panel shows 0 files / 0 bytes | No |
+| `import_media_zip.php` *(added 2026-12-05)* | Preflight `disk_free_space('/var/www/html')` | Checks VM disk instead of the destination; can reject or allow imports wrongly | No |
 
 #### Required work before Phase 11 go-live (azure_blob mode)
 
@@ -5042,6 +5126,12 @@ Replace `is_file($mediaPath)` / `is_file($thumbPath)` with `MediaStorageService:
 **`db/delete_media_files.php`** — replace `unlink()` of media file and thumbnail with `MediaStorageService::delete()` for both keys.
 
 **`admin_system_stats.php`** — replace `glob()` + `filesize()` with `MediaStorageService::list()` + `getMeta()`; retire `disk_free_space()` in Azure mode (Phase 10 table).
+
+**`admin_system.php`** — same stats change (Phase 10 fix 9); also fix the open `php:S2077` finding (Phase 10 SonarCloud section).
+
+**`import_media_zip.php`** — Azure-mode preflight checks only the temp/job dir (Phase 10 fix 10).
+
+**Outside the admin files:** `MediaProbeService::generateVideoThumbnail()` (fix 7), the `ingestComplete()` path in `iphone_import_worker.php` (fix 6) and `ai_worker` (fix 11).
 
 #### Files confirmed safe for all phases
 
@@ -5357,9 +5447,9 @@ Remove the following task pairs (command task + Assert task):
 
 | T-N | Task `name:` string to search for and remove | Reason |
 |---|---|---|
-| T-40 | `[T-40] import_media_zip_worker_azure.php has no direct uploadBlobFromFile() call` | One-time code structure check; storage abstraction stable |
-| T-41 | `[T-41] export_media_worker_azure.php has no direct downloadBlobToFile() call` | One-time code structure check; storage abstraction stable |
-| T-42 | `[T-42] No glob() calls scanning media directories in catalog code` | One-time code structure check; catalog scan stable |
+| T-40 | `[T-40] No uploadBlobFromFile() SAS helper remains` | One-time code structure check; storage abstraction stable |
+| T-41 | `[T-41] No downloadBlobToFile() SAS helper remains` | One-time code structure check; storage abstraction stable |
+| T-42 | `[T-42] Assert no direct media-directory paths remain` | One-time code structure check; storage abstraction stable |
 | T-54 | `[T-54] Backend is azure_blob_with_local_fallback during migration window` | Migration window closed; `when:` guard already skips it but the task is dead weight |
 
 **Also clean up the PHP source tree at this step:**

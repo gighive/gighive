@@ -116,8 +116,8 @@ import/export depend on the separate `_azure` workers staying in sync.
 `iphone_import_worker.php` and the `import_manifest_*` flow) and route them through
 `MediaStorageService` (`put`, `delete`, `list`, `exists`). Fold into the Phase 10 work that
 retires `AZURE_BLOB_SAS_TOKEN`, so the `_azure` worker variants can be deleted.
-**Plan:** Affected flows and fixes are in "Phase 10 — required design fixes (audit 2026-12-05)"
-and the 11-file Phase 11 impact table in `refactor_storage_media_rest_endpoint_implementation.md`
+**Plan:** Affected flows and fixes are in "Phase 10 — required design fixes (audit 2026-12-05)",
+"Phase 10 — additional fixes (re-audit 2026-12-05)", "Phase 10 — SonarCloud guardrails" and the 13-file Phase 11 impact table in `refactor_storage_media_rest_endpoint_implementation.md`
 (export, zip import, iPhone import, manifest import checks, clear media, media library delete,
 system stats).
 **When:** Tranche 2 (Phase 10).
