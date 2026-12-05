@@ -89,10 +89,10 @@ try {
 
     // Destination: MediaStorageService. Archive blobs are staged under $jobDir, then put().
     $storage       = MediaStorageService::make();
-    $onLocalDisk   = (getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: 'local') === 'local';
-    $localAudioDir = getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio';
-    $localVideoDir = getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video';
-    if ($onLocalDisk && (!is_dir($localAudioDir) || !is_dir($localVideoDir))) {
+    // Local mode only: localDirectory() is null when media is not on local disk
+    $localAudioDir = $storage->localDirectory('audio');
+    $localVideoDir = $storage->localDirectory('video');
+    if ($localAudioDir !== null && (!is_dir($localAudioDir) || !is_dir((string)$localVideoDir))) {
         throw new RuntimeException('Destination directory ' . $localAudioDir . ' or ' . $localVideoDir . ' does not exist — volume may not be mounted');
     }
 

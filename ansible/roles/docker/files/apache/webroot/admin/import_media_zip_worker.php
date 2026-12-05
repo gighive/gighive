@@ -70,10 +70,10 @@ try {
     // Destination: MediaStorageService (local bind mount or Azure Blob). Entries are staged
     // under $jobDir, then put(); exists() first preserves skip-if-exists.
     $storage       = MediaStorageService::make();
-    $onLocalDisk   = (getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: 'local') === 'local';
-    $localAudioDir = getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio';
-    $localVideoDir = getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video';
-    if ($onLocalDisk && (!is_dir($localAudioDir) || !is_dir($localVideoDir))) {
+    // Local mode only: localDirectory() is null when media is not on local disk
+    $localAudioDir = $storage->localDirectory('audio');
+    $localVideoDir = $storage->localDirectory('video');
+    if ($localAudioDir !== null && (!is_dir($localAudioDir) || !is_dir((string)$localVideoDir))) {
         throw new RuntimeException('Destination directory ' . $localAudioDir . ' or ' . $localVideoDir . ' does not exist — volume may not be mounted');
     }
     $mimeOf = static function (string $path): string {
@@ -131,7 +131,7 @@ try {
 
         // Local mode: media volume must hold the files. Blob mode: entries are staged one
         // at a time, so only the largest entry needs temp space (checked by the preflight).
-        $freeBytes = $onLocalDisk ? disk_free_space($localAudioDir) : false;
+        $freeBytes = $localAudioDir !== null ? disk_free_space($localAudioDir) : false;
         if ($freeBytes !== false && $freeBytes < $uncompressedTotal * 1.1) {
             $zip->close();
             writeJobStatus($jsonPath, [

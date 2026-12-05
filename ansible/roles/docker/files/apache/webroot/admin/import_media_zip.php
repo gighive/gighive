@@ -38,8 +38,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['mode'] ?? '') === 'preflight
     }
     // Local storage: media volume needs ~1× fileSize for the imported files.
     // Blob storage: nothing lands on local media disk, so only the temp check applies.
-    $onLocalDisk = (getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: 'local') === 'local';
-    $destAvail   = $onLocalDisk ? disk_free_space(getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio') : PHP_INT_MAX;
+    require_once dirname(__DIR__) . '/vendor/autoload.php';
+    $localMediaDir = \Production\Api\Services\MediaStorageService::make()->localDirectory('audio');
+    $destAvail     = $localMediaDir !== null ? disk_free_space($localMediaDir) : PHP_INT_MAX;
     if ($destAvail === false || $destAvail < $fileSize) {
         $avail = $destAvail !== false ? round($destAvail / 1073741824, 1) : 0;
         $req   = round($fileSize / 1073741824, 1);
