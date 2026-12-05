@@ -23,6 +23,8 @@ use Production\Api\Contracts\TusChunkBackendInterface;
  */
 final class AzureBlobTusBackend implements TusChunkBackendInterface
 {
+    private const COPY_WAIT_SECONDS = 300;
+
     public function __construct(
         private readonly AzureBlobRestClient $client,
     ) {}
@@ -120,6 +122,21 @@ final class AzureBlobTusBackend implements TusChunkBackendInterface
             );
         }
 
+        // Copy Blob may return x-ms-copy-status: pending; deleting the source before it finishes
+        // would abort the copy, so poll the destination and keep staging on failure.
+        $copyStatus = $copyResult->headers['x-ms-copy-status'] ?? 'success';
+        $deadline   = time() + self::COPY_WAIT_SECONDS;
+        while ($copyStatus === 'pending' && time() < $deadline) {
+            sleep(1);
+            $head       = $this->client->curl('HEAD', $this->client->blobUrl($finalKey));
+            $copyStatus = $head->headers['x-ms-copy-status'] ?? ($head->isSuccess() ? 'success' : 'pending');
+        }
+        if ($copyStatus !== 'success') {
+            throw new \RuntimeException(
+                sprintf('[AzureBlobTusBackend] Blob copy to final key did not complete for upload=%s: status=%s', $uploadId, $copyStatus)
+            );
+        }
+
         // Delete staging blob (best-effort; Azure GC handles it if this fails)
         $this->client->deleteBlob($stagingKey);
 
@@ -173,10 +190,18 @@ final class AzureBlobTusBackend implements TusChunkBackendInterface
      */
     private function parseUncommittedBlockIds(string $xml): array
     {
-        $ids = [];
-        if (preg_match_all('/<UncommittedBlock>\s*<Name>([^<]+)<\/Name>/i', $xml, $matches)) {
-            $ids = $matches[1];
+        // Azure shape: <UncommittedBlocks><Block><Name>id</Name><Size>n</Size></Block>...</UncommittedBlocks>
+        // strpos, not a lazy regex: ~20k blocks (150 GiB) would hit pcre.backtrack_limit
+        $start = strpos($xml, '<UncommittedBlocks>');
+        if ($start === false) {
+            return [];
         }
+        $end     = strpos($xml, '</UncommittedBlocks>', $start);
+        $section = substr($xml, $start, $end === false ? null : $end - $start);
+        preg_match_all('/<Name>([^<]+)<\/Name>/', $section, $matches);
+        $ids = $matches[1];
+        // IDs are base64 of zero-padded indexes, so sorting by decoded value restores upload order
+        usort($ids, static fn(string $a, string $b): int => strcmp(base64_decode($a), base64_decode($b)));
         return $ids;
     }
 

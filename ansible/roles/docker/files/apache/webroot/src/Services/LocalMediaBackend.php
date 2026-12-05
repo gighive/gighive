@@ -98,6 +98,22 @@ final class LocalMediaBackend implements MediaStorageBackendInterface
     }
 
     /**
+     * Copy the local media file to $localPath.
+     */
+    public function download(string $key, string $localPath): void
+    {
+        $path = $this->resolvePath($key);
+
+        if (!is_file($path)) {
+            throw new RuntimeException("Local media file not found: {$path}");
+        }
+
+        if (!copy($path, $localPath)) {
+            throw new RuntimeException("Cannot copy '{$path}' to '{$localPath}'");
+        }
+    }
+
+    /**
      * Return metadata for the local file, or null if it does not exist.
      */
     public function getMeta(string $key): ?MediaMetaDto
@@ -174,6 +190,12 @@ final class LocalMediaBackend implements MediaStorageBackendInterface
         }
 
         return $keys;
+    }
+
+    /** Absolute filesystem path for a fully-qualified media key. */
+    public function pathFor(string $key): string
+    {
+        return $this->resolvePath($key);
     }
 
     // ── private ──────────────────────────────────────────────────────────────
