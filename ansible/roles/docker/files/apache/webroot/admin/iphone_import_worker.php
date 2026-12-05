@@ -23,6 +23,7 @@ require_once __DIR__ . '/import_manifest_lib.php';
 use Production\Api\Infrastructure\Database;
 use Production\Api\Repositories\EventItemRepository;
 use Production\Api\Repositories\EventRepository;
+use Production\Api\Services\MediaStorageService;
 use Production\Api\Services\UnifiedIngestionCore;
 
 [$jobRoot, $jobDir] = gighive_manifest_job_paths($jobId);
@@ -123,6 +124,7 @@ try {
 
     // ── Step 1: Hash + ingest DB stubs ───────────────────────────────────────
     $pdo           = Database::createFromEnv();
+    $storage       = MediaStorageService::make();
     $uic           = new UnifiedIngestionCore($pdo);
     $eventRepo     = new EventRepository($pdo);
     $eventItemRepo = new EventItemRepository($pdo);
@@ -215,30 +217,41 @@ try {
 
         $copyProcessed++;
         $storedFileName = $f['checksum'] . '.' . $f['ext'];
-        $destDir        = ($f['type'] === 'video') ? '/var/www/html/video' : '/var/www/html/audio';
-        $destPath       = $destDir . '/' . $storedFileName;
+        $storeError     = null;
 
-        if (!file_exists($destPath)) {
-            if (!@copy($f['path'], $destPath)) {
-                $copyErrors++;
-                error_log('iphone_import_worker: copy failed ' . $f['path'] . ' -> ' . $destPath);
-
-                if ($copyProcessed % 10 === 0) {
-                    $steps[2]['message']  = 'Copied ' . $copied . ' / ' . $copyTotal;
-                    $steps[2]['progress'] = ['processed' => $copyProcessed, 'total' => $copyTotal];
-                    $writeStatus('running', 'Copying files to asset store');
+        if (preg_match('/^[a-f0-9]{64}\.[a-z0-9]{1,10}$/', $storedFileName) !== 1) {
+            $storeError = 'invalid stored name';
+        } else {
+            try {
+                if (!$storage->exists($f['type'], $storedFileName)) {
+                    $mime = (function_exists('mime_content_type') ? @mime_content_type($f['path']) : false)
+                        ?: 'application/octet-stream';
+                    $storage->put($f['type'], $storedFileName, $f['path'], $mime);
+                    $copied++;
                 }
-                continue;
+            } catch (Throwable $e) {
+                $storeError = $e->getMessage();
             }
-            $copied++;
         }
 
-        // Probe + finalize (safe to call even if file already existed)
+        if ($storeError !== null) {
+            $copyErrors++;
+            error_log('iphone_import_worker: store failed for ' . $f['type'] . '/' . $storedFileName . ': ' . $storeError);
+
+            if ($copyProcessed % 10 === 0) {
+                $steps[2]['message']  = 'Copied ' . $copied . ' / ' . $copyTotal;
+                $steps[2]['progress'] = ['processed' => $copyProcessed, 'total' => $copyTotal];
+                $writeStatus('running', 'Copying files to asset store');
+            }
+            continue;
+        }
+
+        // Probe the staging copy: the stored object may not be on local disk (Blob mode)
         if (!$f['was_duplicate']) {
             try {
                 $uic->ingestComplete(
                     $f['asset_id'],
-                    $destPath,
+                    $f['path'],
                     $storedFileName,
                     $f['size'],
                     '',
