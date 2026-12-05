@@ -109,7 +109,7 @@ try {
     if (filter_var(getenv('AI_WORKER_ENABLED'), FILTER_VALIDATE_BOOLEAN)) { $__tbls[] = 'ai_jobs'; }
     foreach ($__tbls as $__tbl) {
         try {
-            $__counts[$__tbl] = (int) $__spdo->query("SELECT COUNT(*) FROM `{$__tbl}`")->fetchColumn();
+            $__counts[$__tbl] = (int) $__spdo->query(GIGHIVE_STATS_COUNT_SQL[$__tbl])->fetchColumn();
         } catch (Throwable $__ignored) {
             $__counts[$__tbl] = 0;
         }
@@ -118,32 +118,14 @@ try {
     unset($__spdo, $__dsn, $__szStmt, $__tbl, $__tbls, $__ignored, $__ver, $__dbName, $__dbBytes, $__counts);
 } catch (Throwable $__ignored) { unset($__ignored); }
 
-// Phase 5: MEDIA_SEARCH_DIRS retired — dirs read from MEDIA_LOCAL_* env vars
 $__media_stats = null;
 $__media_disk = null;
+try {
+    $__media_stats = gighiveMediaStats(\Production\Api\Services\MediaStorageService::make());
+} catch (Throwable $__ignored) { unset($__ignored); }
 $__audioD = rtrim(getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio', '/');
 $__videoD = rtrim(getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video', '/');
-$__thumbD = rtrim(getenv('MEDIA_LOCAL_THUMB_DIR') ?: '/var/www/html/video/thumbnails', '/');
-$__mscan = [
-    'audio'      => $__audioD,
-    'video'      => $__videoD,
-    'thumbnails' => $__thumbD,
-];
-$__media_stats = [];
-foreach ($__mscan as $__mlbl => $__mpath) {
-    $__mc = 0; $__mb = 0;
-    if (is_dir($__mpath) && is_readable($__mpath)) {
-        foreach (glob($__mpath . '/*') ?: [] as $__mf) {
-            if (is_file($__mf)) { $__mc++; $__mb += (int) (@filesize($__mf) ?: 0); }
-        }
-    }
-    $__media_stats[$__mlbl] = ['count' => $__mc, 'bytes' => $__mb];
-}
-$__media_stats['total'] = [
-    'count' => array_sum(array_column($__media_stats, 'count')),
-    'bytes' => array_sum(array_column($__media_stats, 'bytes')),
-];
-$__disk_paths = array_filter([$__audioD, $__videoD], fn($p) => is_dir($p));
+$__disk_paths = gighiveMediaOnLocalDisk() ? array_filter([$__audioD, $__videoD], fn($p) => is_dir($p)) : [];
 if (!empty($__disk_paths)) {
     $__disk_seen = [];
     foreach ($__disk_paths as $__dp) {
@@ -164,7 +146,7 @@ if (!empty($__disk_paths)) {
 } else {
     unset($__disk_paths);
 }
-unset($__audioD, $__videoD, $__thumbD, $__mscan, $__mlbl, $__mpath, $__mc, $__mb, $__mf);
+unset($__audioD, $__videoD);
 
 $__os_cpu = null;
 $__container_cpu = null;

@@ -4,6 +4,7 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/admin_sys_stats_lib.php';
 
 use Production\Api\Infrastructure\Database;
+use Production\Api\Services\MediaStorageService;
 
 $user = $_SERVER['PHP_AUTH_USER']
     ?? $_SERVER['REMOTE_USER']
@@ -43,39 +44,21 @@ try {
         $tbls = ['catalog_scans', 'catalog_entries', 'events', 'assets', 'event_items', 'participants', 'tags', 'taggings'];
         if (filter_var(getenv('AI_WORKER_ENABLED'), FILTER_VALIDATE_BOOLEAN)) { $tbls[] = 'ai_jobs'; }
         foreach ($tbls as $tbl) {
-            try { $counts[$tbl] = (int) $pdo->query("SELECT COUNT(*) FROM `{$tbl}`")->fetchColumn(); }
+            try { $counts[$tbl] = (int) $pdo->query(GIGHIVE_STATS_COUNT_SQL[$tbl])->fetchColumn(); }
             catch (Throwable) { $counts[$tbl] = 0; }
         }
         $db = ['version' => $ver, 'db_name' => $dbName, 'size_bytes' => $sizeBytes, 'counts' => $counts];
     } catch (Throwable) {}
 
     // ── Media + disk stats ────────────────────────────────────────────────────
-    // Phase 5: MEDIA_SEARCH_DIRS retired — dirs read from MEDIA_LOCAL_* env vars
-    $media  = null;
-    $disk   = null;
+    $media = null;
+    $disk  = null;
+    try {
+        $media = gighiveMediaStats(MediaStorageService::make());
+    } catch (Throwable) {}
     $audioD = rtrim(getenv('MEDIA_LOCAL_AUDIO_DIR') ?: '/var/www/html/audio', '/');
     $videoD = rtrim(getenv('MEDIA_LOCAL_VIDEO_DIR') ?: '/var/www/html/video', '/');
-    $thumbD = rtrim(getenv('MEDIA_LOCAL_THUMB_DIR') ?: '/var/www/html/video/thumbnails', '/');
-    $mscan = [
-        'audio'      => $audioD,
-        'video'      => $videoD,
-        'thumbnails' => $thumbD,
-    ];
-    $media = [];
-    foreach ($mscan as $lbl => $path) {
-        $cnt = 0; $bytes = 0;
-        if (is_dir($path) && is_readable($path)) {
-            foreach (glob($path . '/*') ?: [] as $f) {
-                if (is_file($f)) { $cnt++; $bytes += (int) (@filesize($f) ?: 0); }
-            }
-        }
-        $media[$lbl] = ['count' => $cnt, 'bytes' => $bytes];
-    }
-    $media['total'] = [
-        'count' => array_sum(array_column($media, 'count')),
-        'bytes' => array_sum(array_column($media, 'bytes')),
-    ];
-    $diskPaths = array_filter([$audioD, $videoD], fn($p) => is_dir($p));
+    $diskPaths = gighiveMediaOnLocalDisk() ? array_filter([$audioD, $videoD], fn($p) => is_dir($p)) : [];
     if (!empty($diskPaths)) {
         $diskSeen = [];
         foreach ($diskPaths as $dp) {

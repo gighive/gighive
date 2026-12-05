@@ -4,6 +4,7 @@ require_once __DIR__ . '/import_manifest_lib.php';
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
 use Production\Api\Infrastructure\Database;
+use Production\Api\Services\MediaStorageService;
 use Production\Api\Services\UploadService;
 
 function gighive_classify_finalize_error(Throwable $e): array {
@@ -29,7 +30,6 @@ function gighive_classify_finalize_error(Throwable $e): array {
 }
 
 function gighive_capture_upload_diagnostics(
-    string $webRoot,
     string $checksum,
     string $fileType,
     string $fileName,
@@ -37,8 +37,15 @@ function gighive_capture_upload_diagnostics(
 ): array {
     $ext         = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
     $storedName  = $ext !== '' ? ($checksum . '.' . $ext) : $checksum;
-    $mediaPath   = $webRoot . '/' . $fileType . '/' . $storedName;
-    $thumbPath   = $webRoot . '/video/thumbnails/' . $checksum . '.png';
+    $mediaExists = null;
+    $thumbExists = null;
+    try {
+        $storage     = MediaStorageService::make();
+        $mediaExists = $storage->exists($fileType, $storedName);
+        $thumbExists = ($fileType === 'video') ? $storage->exists('video/thumbnails', $checksum . '.png') : null;
+    } catch (Throwable) {
+        // Diagnostics must never mask the original failure (unknown type, storage unavailable).
+    }
     $tusDataPath = '/var/www/private/tus-data';
     $hookPath    = '/var/www/private/tus-hooks/uploads/' . $uploadId . '.json';
     $freeBytes   = disk_free_space($tusDataPath);
@@ -49,9 +56,9 @@ function gighive_capture_upload_diagnostics(
         'tus_data_total_bytes' => $totalBytes !== false ? (int)$totalBytes : null,
         'tus_data_pct_used'    => ($freeBytes !== false && $totalBytes > 0)
             ? round((1 - $freeBytes / $totalBytes) * 100, 1) : null,
-        'media_file_exists'    => is_file($mediaPath),
+        'media_file_exists'    => $mediaExists,
         'media_file_path'      => $fileType . '/' . $storedName,
-        'thumbnail_exists'     => ($fileType === 'video') ? is_file($thumbPath) : null,
+        'thumbnail_exists'     => $thumbExists,
         'hook_payload_exists'  => ($uploadId !== '') ? is_file($hookPath) : null,
     ];
 }
@@ -292,7 +299,6 @@ try {
         $retryCount  = (int)($currentFile['retry_count'] ?? 0) + 1;
         $retryable   = $classification['retryable'] && $retryCount < $MAX_RETRIES;
         $diags = gighive_capture_upload_diagnostics(
-            dirname(__DIR__),
             $checksum  ?? '',
             (string)($currentFile['file_type'] ?? ''),
             (string)($currentFile['file_name'] ?? ''),

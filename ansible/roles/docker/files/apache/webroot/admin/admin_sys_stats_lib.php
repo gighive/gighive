@@ -1,5 +1,62 @@
 <?php declare(strict_types=1);
 
+require_once __DIR__ . '/../vendor/autoload.php';
+
+use Production\Api\Services\MediaBackend;
+use Production\Api\Services\MediaStorageService;
+
+/** Literal COUNT(*) query per stats-panel table (no SQL built from strings). */
+const GIGHIVE_STATS_COUNT_SQL = [
+    'catalog_scans'   => 'SELECT COUNT(*) FROM `catalog_scans`',
+    'catalog_entries' => 'SELECT COUNT(*) FROM `catalog_entries`',
+    'events'          => 'SELECT COUNT(*) FROM `events`',
+    'assets'          => 'SELECT COUNT(*) FROM `assets`',
+    'event_items'     => 'SELECT COUNT(*) FROM `event_items`',
+    'participants'    => 'SELECT COUNT(*) FROM `participants`',
+    'tags'            => 'SELECT COUNT(*) FROM `tags`',
+    'taggings'        => 'SELECT COUNT(*) FROM `taggings`',
+    'ai_jobs'         => 'SELECT COUNT(*) FROM `ai_jobs`',
+];
+
+/**
+ * Count and size media objects per type via MediaStorageService (local disk or Blob).
+ *
+ * @return array{audio: array, video: array, thumbnails: array, total: array} each ['count' => int, 'bytes' => int]
+ */
+function gighiveMediaStats(MediaStorageService $storage): array
+{
+    $media = [];
+    foreach (['audio' => 'audio', 'video' => 'video', 'thumbnails' => 'video/thumbnails'] as $label => $type) {
+        $count  = 0;
+        $bytes  = 0;
+        $prefix = $type . '/';
+        foreach ($storage->list($type) as $key) {
+            $name = substr($key, strlen($prefix));
+            // Blob listing is recursive: skip video/thumbnails/* and staging/* under video/
+            if ($name === '' || str_contains($name, '/')) {
+                continue;
+            }
+            $meta = $storage->getMeta($type, $name);
+            if ($meta !== null) {
+                $count++;
+                $bytes += $meta->size;
+            }
+        }
+        $media[$label] = ['count' => $count, 'bytes' => $bytes];
+    }
+    $media['total'] = [
+        'count' => array_sum(array_column($media, 'count')),
+        'bytes' => array_sum(array_column($media, 'bytes')),
+    ];
+    return $media;
+}
+
+/** Media disk usage only means something when media lives on local disk. */
+function gighiveMediaOnLocalDisk(): bool
+{
+    return (getenv('GIGHIVE_MEDIA_STORAGE_BACKEND') ?: MediaBackend::LOCAL) === MediaBackend::LOCAL;
+}
+
 /**
  * Read a snapshot of /proc/stat CPU counters.
  *

@@ -34,6 +34,7 @@ if (!in_array($destination, ['local', 'azure'], true)) {
 
 require __DIR__ . '/../vendor/autoload.php';
 use Production\Api\Infrastructure\Database;
+use Production\Api\Services\MediaStorageService;
 
 try {
     $pdo = Database::createFromEnv();
@@ -79,8 +80,15 @@ if (!$rows) {
     exit;
 }
 
-$audioDir = '/var/www/html/audio';
-$videoDir = '/var/www/html/video';
+try {
+    $storage = MediaStorageService::make();
+} catch (Throwable $e) {
+    error_log('[export_media] storage init failed: ' . $e->getMessage());
+    http_response_code(500);
+    header('Content-Type: application/json');
+    echo json_encode(['success' => false, 'error' => 'Media storage is not configured']);
+    exit;
+}
 
 if ($mode === 'prepare') {
     if ($destination === 'azure') {
@@ -102,18 +110,17 @@ if ($mode === 'prepare') {
         $sha  = trim((string)($row['checksum_sha256'] ?? ''));
         $ext  = strtolower(trim((string)($row['file_ext'] ?? '')));
         if ($sha === '' || preg_match('/^[a-f0-9]{64}$/i', $sha) !== 1) { $skipped++; continue; }
-        $dir = match($type) { 'audio' => $audioDir, 'video' => $videoDir, default => null };
-        if ($dir === null) { $skipped++; continue; }
+        if ($type !== 'audio' && $type !== 'video') { $skipped++; continue; }
         $served = $ext !== '' ? ($sha . '.' . $ext) : $sha;
-        $path   = $dir . '/' . $served;
-        if (is_file($path)) {
+        $meta   = $storage->getMeta($type, $served);
+        if ($meta !== null) {
             $found++;
-            $totalBytes += (int)filesize($path);
+            $totalBytes += $meta->size;
             if ($type === 'video') {
-                $thumbPath = $videoDir . '/thumbnails/' . $sha . '.png';
-                if (is_file($thumbPath)) {
+                $thumbMeta = $storage->getMeta('video/thumbnails', $sha . '.png');
+                if ($thumbMeta !== null) {
                     $found++;
-                    $totalBytes += (int)filesize($thumbPath);
+                    $totalBytes += $thumbMeta->size;
                 }
             }
         } else {
@@ -157,10 +164,9 @@ if ($mode === 'start') {
         $ext = strtolower(trim((string)($row['file_ext'] ?? '')));
         $typ = (string)($row['file_type'] ?? '');
         if ($sha === '' || preg_match('/^[a-f0-9]{64}$/i', $sha) !== 1) continue;
-        $dir = match($typ) { 'audio' => $audioDir, 'video' => $videoDir, default => null };
-        if ($dir === null) continue;
+        if ($typ !== 'audio' && $typ !== 'video') continue;
         $served = $ext !== '' ? ($sha . '.' . $ext) : $sha;
-        if (!is_file($dir . '/' . $served)) continue;
+        if (!$storage->exists($typ, $served)) continue;
         $filtered[] = $row;
     }
     $rows = $filtered;
@@ -174,8 +180,9 @@ if ($mode === 'start') {
 
     $jobId = bin2hex(random_bytes(8));
 
+    // Allow-listed label: used in the filename and passed to the worker as --org.
     $labelPart = $orgFilter !== ''
-        ? preg_replace('/[^a-zA-Z0-9_\-]/', '_', $orgFilter)
+        ? (preg_replace('/[^a-zA-Z0-9_\-]/', '_', $orgFilter) ?: 'all')
         : 'all';
     $typePart = $typeFilter !== 'all' ? '_' . $typeFilter : '';
     $filename = 'gighive_export_' . $labelPart . $typePart . '_' . date('Ymd_His') . '.tar.gz';
@@ -244,7 +251,7 @@ if ($mode === 'start') {
     $workerScript = $destination === 'azure'
         ? __DIR__ . '/export_media_worker_azure.php'
         : __DIR__ . '/export_media_worker.php';
-    $orgArg = $orgFilter !== '' ? ' --org=' . escapeshellarg($orgFilter) : '';
+    $orgArg = $orgFilter !== '' ? ' --org=' . escapeshellarg($labelPart) : '';
     exec('php ' . escapeshellarg($workerScript)
         . ' --job_id=' . escapeshellarg($jobId)
         . $orgArg

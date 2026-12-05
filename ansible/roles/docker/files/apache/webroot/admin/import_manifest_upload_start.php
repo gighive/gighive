@@ -4,6 +4,7 @@ require_once __DIR__ . '/import_manifest_lib.php';
 require_once dirname(__DIR__) . '/vendor/autoload.php';
 
 use Production\Api\Infrastructure\Database;
+use Production\Api\Services\MediaStorageService;
 
 header('Content-Type: application/json');
 
@@ -161,7 +162,7 @@ try {
     $payload = gighive_manifest_load_job_payload($jobDir);
     $items   = is_array($payload['items'] ?? null) ? $payload['items'] : [];
 
-    $baseDir = dirname(__DIR__);
+    $storage = MediaStorageService::make();
     $pdo     = Database::createFromEnv();
 
     $uploadFiles = [];
@@ -196,15 +197,12 @@ try {
 
         $ext        = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
         $storedName = $ext !== '' ? ($checksum . '.' . $ext) : $checksum;
-        $targetPath = $baseDir . '/' . $fileType . '/' . $storedName;
-
-        $mediaPresent = is_file($targetPath);
+        $mediaPresent = $storage->exists($fileType, $storedName);
 
         // Thumbnail check: only applicable for video.
         $thumbState = 'n_a';
         if ($fileType === 'video') {
-            $thumbPath  = $baseDir . '/video/thumbnails/' . $checksum . '.png';
-            $thumbState = is_file($thumbPath) ? 'done' : 'pending';
+            $thumbState = $storage->exists('video/thumbnails', $checksum . '.png') ? 'done' : 'pending';
         }
 
         // DB check: asset row exists iff ingestion (Step 2) has completed for this checksum.
