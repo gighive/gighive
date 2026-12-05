@@ -173,10 +173,14 @@ final class AzureBlobTusBackend implements TusChunkBackendInterface
      */
     private function parseUncommittedBlockIds(string $xml): array
     {
-        $ids = [];
-        if (preg_match_all('/<UncommittedBlock>\s*<Name>([^<]+)<\/Name>/i', $xml, $matches)) {
-            $ids = $matches[1];
+        // Azure shape: <UncommittedBlocks><Block><Name>id</Name><Size>n</Size></Block>...</UncommittedBlocks>
+        if (!preg_match('/<UncommittedBlocks>(.*?)<\/UncommittedBlocks>/is', $xml, $section)) {
+            return [];
         }
+        preg_match_all('/<Name>([^<]+)<\/Name>/i', $section[1], $matches);
+        $ids = $matches[1];
+        // IDs are base64 of zero-padded indexes, so sorting by decoded value restores upload order
+        usort($ids, static fn(string $a, string $b): int => strcmp(base64_decode($a), base64_decode($b)));
         return $ids;
     }
 

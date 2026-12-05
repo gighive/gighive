@@ -61,6 +61,18 @@ final class FallbackMediaBackend implements MediaStorageBackendInterface
     }
 
     /**
+     * Try primary; on null getMeta (404) fall back to local download.
+     */
+    public function download(string $key, string $localPath): void
+    {
+        if ($this->primary->getMeta($key) !== null) {
+            $this->primary->download($key, $localPath);
+        } else {
+            $this->fallback->download($key, $localPath);
+        }
+    }
+
+    /**
      * Try primary; if primary returns null (404), try fallback.
      * Non-404 errors from primary propagate.
      */

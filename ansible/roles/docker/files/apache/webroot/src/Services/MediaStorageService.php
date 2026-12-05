@@ -99,6 +99,12 @@ final class MediaStorageService
         $this->backend->streamRange($this->qualifiedKey($type, $key), $start, $end);
     }
 
+    /** Download the full blob to $localPath (for tar export, ffprobe). */
+    public function download(string $type, string $key, string $localPath): void
+    {
+        $this->backend->download($this->qualifiedKey($type, $key), $localPath);
+    }
+
     /** Return metadata or null if the blob does not exist. */
     public function getMeta(string $type, string $key): ?MediaMetaDto
     {

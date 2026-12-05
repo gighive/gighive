@@ -124,6 +124,54 @@ final class AzureBlobRestClient
         );
     }
 
+    /** Put Block: upload one uncommitted block of a block blob. */
+    public function putBlock(string $key, string $blockId, string $data, string $mimeType): CurlResult
+    {
+        return $this->curl(
+            'PUT',
+            $this->blobUrl($key, '?comp=block&blockid=' . rawurlencode($blockId)),
+            ['Content-Type: ' . $mimeType, 'Content-Length: ' . strlen($data)],
+            $data,
+        );
+    }
+
+    /** Get Block List: uncommitted blocks of a block blob (XML body). */
+    public function getBlockList(string $key): CurlResult
+    {
+        return $this->curl('GET', $this->blobUrl($key, '?comp=blocklist&blocklisttype=uncommitted'));
+    }
+
+    /** Put Block List: commit blocks; $mimeType becomes the blob's Content-Type. */
+    public function putBlockList(string $key, string $blockListXml, string $mimeType): CurlResult
+    {
+        return $this->curl(
+            'PUT',
+            $this->blobUrl($key, '?comp=blocklist'),
+            [
+                'Content-Type: application/xml',
+                'Content-Length: ' . strlen($blockListXml),
+                'x-ms-blob-content-type: ' . $mimeType,
+            ],
+            $blockListXml,
+        );
+    }
+
+    /** Copy Blob within this container (server-side). */
+    public function copyBlob(string $sourceKey, string $destKey): CurlResult
+    {
+        return $this->curl(
+            'PUT',
+            $this->blobUrl($destKey),
+            ['x-ms-copy-source: ' . $this->blobUrl($sourceKey), 'Content-Length: 0'],
+        );
+    }
+
+    /** Delete Blob. Callers treat 404 as already deleted. */
+    public function deleteBlob(string $key): CurlResult
+    {
+        return $this->curl('DELETE', $this->blobUrl($key));
+    }
+
     // ── private ──────────────────────────────────────────────────────────────
 
     /**

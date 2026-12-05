@@ -30,6 +30,14 @@ interface MediaStorageBackendInterface
     public function streamRange(string $key, int $start, int $end): void;
 
     /**
+     * Download the full blob to a local file, replacing $localPath if it exists.
+     * Used where a real file is needed (tar export, ffprobe).
+     *
+     * @throws \RuntimeException if the key does not exist or download fails
+     */
+    public function download(string $key, string $localPath): void;
+
+    /**
      * Return size, ETag, and Content-Type for the blob, or null if not found (404).
      *
      * @throws \RuntimeException on network/auth failure (non-404 errors)
