@@ -89,12 +89,15 @@ final class AzureBlobMediaBackend implements MediaStorageBackendInterface
 
         $ch = curl_init($this->rest->blobUrl($key));
         curl_setopt_array($ch, [
-            CURLOPT_HTTPHEADER     => $this->rest->authHeaders(),
-            CURLOPT_FILE           => $fh,
-            CURLOPT_TIMEOUT        => 300,  // large blobs on slow links, same as streamRange()
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_FAILONERROR    => false,
+            CURLOPT_HTTPHEADER       => $this->rest->authHeaders(),
+            CURLOPT_FILE             => $fh,
+            // No overall deadline (multi-GB videos); abort only a stalled transfer (< 1 KiB/s for 60 s)
+            CURLOPT_TIMEOUT          => 0,
+            CURLOPT_LOW_SPEED_LIMIT  => 1024,
+            CURLOPT_LOW_SPEED_TIME   => 60,
+            CURLOPT_CONNECTTIMEOUT   => 10,
+            CURLOPT_FOLLOWLOCATION   => false,
+            CURLOPT_FAILONERROR      => false,
         ]);
 
         $ok     = curl_exec($ch);
