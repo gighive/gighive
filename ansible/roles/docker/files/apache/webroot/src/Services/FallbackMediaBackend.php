@@ -87,11 +87,13 @@ final class FallbackMediaBackend implements MediaStorageBackendInterface
     }
 
     /**
-     * Delete from primary only.
+     * Delete from primary and fallback; both are no-ops for missing objects.
+     * Deleting only the primary would leave a copy that getMeta()/stream() still serve.
      */
     public function delete(string $key): void
     {
         $this->primary->delete($key);
+        $this->fallback->delete($key);
     }
 
     /**
