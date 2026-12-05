@@ -74,8 +74,11 @@ Four admin PHP files still read this token directly rather than through `MediaSt
 - `import_media_zip.php`
 - `export_media.php`
 
-Retirement requires migrating all four to use `MediaStorageService` inline SAS calls. This
-is Phase 10 (Tranche 2) work. Until then, keep the token in `.env.j2`.
+The `_azure` workers use the same account/container as the media store and write archives under
+`gighive-export/`, a prefix `MediaStorageService` does not handle. Retirement therefore needs the
+media side moved to `MediaStorageService` (`download()` / `put()`) and the archive side moved to a
+Managed Identity archive client — see "Phase 10 — required design fixes" in
+`refactor_storage_media_rest_endpoint_implementation.md`. Until then, keep the token in `.env.j2`.
 
 #### Evaluate Apache `X-Sendfile` for local-mode read path
 Relevant if PHP file serving becomes a CPU or throughput bottleneck under real load. Not a
@@ -113,6 +116,10 @@ import/export depend on the separate `_azure` workers staying in sync.
 `iphone_import_worker.php` and the `import_manifest_*` flow) and route them through
 `MediaStorageService` (`put`, `delete`, `list`, `exists`). Fold into the Phase 10 work that
 retires `AZURE_BLOB_SAS_TOKEN`, so the `_azure` worker variants can be deleted.
+**Plan:** Affected flows and fixes are in "Phase 10 — required design fixes (audit 2026-12-05)"
+and the 11-file Phase 11 impact table in `refactor_storage_media_rest_endpoint_implementation.md`
+(export, zip import, iPhone import, manifest import checks, clear media, media library delete,
+system stats).
 **When:** Tranche 2 (Phase 10).
 
 ---

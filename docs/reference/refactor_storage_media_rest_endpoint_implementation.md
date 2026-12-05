@@ -4799,10 +4799,48 @@ The `azure.yml` group vars file is version-controlled but the storage account na
 | Disk usage reporting | Retire or replace with Blob account usage metric |
 | "Delete all media files from disk" | Gate on storage backend; in Blob mode, delete from Blob via service; update confirmation text |
 | `MEDIA_SEARCH_DIRS` hard-fail in `clear_media_files.php` | Remove hard-fail when `GIGHIVE_MEDIA_STORAGE_BACKEND=azure_blob`; replace with Blob-aware delete |
-| Import/export helpers | Delegate to `MediaStorageService`; remove inline `uploadBlobFromFile`/`downloadBlobToFile` |
+| Import/export helpers | Media-side reads/writes delegate to `MediaStorageService`. The `gighive-export/` archive side cannot (see design fix 3 below); replace the SAS helpers `uploadBlobFromFile`/`downloadBlobToFile` with a Managed Identity archive client |
+| Media library delete (`db/delete_media_files.php`) | Replace `is_file()` + `unlink()` of media file and thumbnail with `MediaStorageService::delete()` for both keys (both backends are no-op on missing, matching today's `is_file()` guard) |
 | `mysqlPrep_normalized.py` / ffprobe | This tool probes local files for duration/media info. In Blob-backed mode it has no local path. The plan for this tool is: download to a temp path → probe → delete. The ffprobe probe step is not on the critical upload path; it can be deferred or run asynchronously |
 | Catalog scan tools | Catalog scan walks `MEDIA_SEARCH_DIRS` on disk. These must be updated to enumerate blobs via `MediaStorageService::list()` rather than scanning a local directory |
 | Probe job queue monitor | Add admin panel row showing `probe_jobs` queue depth by status (`queued`, `running`, `failed`); allow re-queue of failed jobs via the UI; query: `SELECT status, COUNT(*) FROM probe_jobs GROUP BY status` |
+
+#### Phase 10 — required design fixes (audit 2026-12-05)
+
+A code audit of the admin flows against `MediaStorageService` found five gaps the table above does
+not cover. Each must land in Phase 10, before Phase 11 enables `azure_blob`.
+
+1. **Add `MediaStorageService::download(string $type, string $key, string $localPath): void`.**
+   `export_media_worker.php` builds the archive with `tar -czvf … -C $audioDir --files-from`, which
+   needs real files on disk; the service has no download-to-file method (`stream`/`streamRange`
+   write to the HTTP response). Add `download()` to `MediaStorageBackendInterface`:
+   `LocalMediaBackend` → `copy()` (or return the existing path for in-place tar);
+   `AzureBlobMediaBackend` → GET to a file handle via `CURLOPT_FILE`, 300 s timeout like
+   `streamRange()`. Export stages files into the job dir with `download()`, then runs `tar` as today.
+2. **Azure `put()` must not use the 30 s client timeout.** `MediaStorageService::make()` builds
+   `AzureBlobRestClient` with `curlTimeoutSeconds: 30`, and `AzureBlobMediaBackend::put()` sends the
+   whole file in one PUT through `rest->curl()` (`CURLOPT_TIMEOUT` = 30). Large imports would time
+   out. Fix: upload in blocks (`Put Block` + `Put Block List`, as
+   `AzureBlobTusBackend` already does) with a per-request timeout, or at minimum a size-scaled
+   timeout for `put()`.
+3. **Archive client for `gighive-export/`.** The `_azure` workers use the *same* account and
+   container as the media store (`AZURE_BLOB_ACCOUNT_NAME` / `AZURE_BLOB_CONTAINER`; only one
+   `azurerm_storage_container.media` in Terraform) and write archives under
+   `gighive-export/{batch}/{type}/…`. That prefix is outside the service's `audio/`, `video/`,
+   `video/thumbnails/` keys (`LocalMediaBackend` rejects unknown prefixes), so the archive side
+   cannot go through `MediaStorageService`. Replace `uploadBlobFromFile()` / `downloadBlobToFile()`
+   with a small `AzureBlobArchiveClient` on top of `AzureBlobRestClient` (Managed Identity), then
+   retire `AZURE_BLOB_SAS_TOKEN`. The media side of these workers uses `download()` / `put()`.
+4. **Preserve skip-if-exists on import.** Both backends' `put()` overwrite (local `copy()`, Azure
+   PUT BlockBlob). The import workers currently skip existing files (`is_file($dest)` →
+   `alreadyExists++`; `file_exists()` in `iphone_import_worker.php`). Every migrated import must
+   call `exists()` before `put()` so counts and behaviour do not change.
+5. **Stage imports through a temp file.** `put()` takes a local path; the zip worker currently
+   streams `ZipArchive::getStream()` straight to the final path. Extract each entry to a temp file
+   in the job dir, `put()`, then `unlink()` the temp file. Local mode briefly uses 2× disk per file.
+
+Also in scope (missing from the 9-file table): `admin/admin_system_stats.php` (`glob()` +
+`filesize()` media counts → `list()` + `getMeta()`) and `db/delete_media_files.php` (row above).
 
 #### Validation Checklist — Phase 10
 
@@ -4964,7 +5002,7 @@ reference `MEDIA_SEARCH_DIRS`. Those files either hardcode container paths
 
 No database loading, import, catalog, or DB initialization functions are affected.
 
-#### Phase 11 (Azure-only mode) impact — 9 files affected
+#### Phase 11 (Azure-only mode) impact — 11 files affected
 
 When `GIGHIVE_MEDIA_STORAGE_BACKEND=azure_blob` the local media bind mounts are removed
 from compose. Every admin file that reads from or writes to `/var/www/html/audio` or
@@ -4981,16 +5019,18 @@ from compose. Every admin file that reads from or writes to `/var/www/html/audio
 | `import_manifest_upload_start.php` | `is_file()` existence check on media + thumbnail path | Same as above | No |
 | `iphone_import_worker.php` | `copy()` into `/var/www/html/video\|audio` | iPhone imports will fail silently — copy destination does not exist | No |
 | `clear_media_files.php` | `glob()` + `unlink()` on audio/video/thumbnails dirs | **Already guarded** — exits cleanly as no-op when `azure_blob` | Yes |
+| `db/delete_media_files.php` *(added 2026-12-05)* | `is_file()` + `unlink()` of media file and thumbnail | Delete removes DB rows but leaves the Blob objects behind | No |
+| `admin_system_stats.php` *(added 2026-12-05)* | `glob()` + `filesize()` media counts; `disk_free_space()` | Media stats show 0 files / 0 bytes | No |
 
 #### Required work before Phase 11 go-live (azure_blob mode)
 
 These admin files must be updated before enabling `GIGHIVE_MEDIA_STORAGE_BACKEND=azure_blob`:
 
 **Export workers** (`export_media_worker.php`, `export_media_worker_azure.php`):  
-Replace `is_file()` + `fopen()` with `MediaStorageService::exists()` and `MediaStorageService::streamRange()` (or a new `download()` helper). The export zip logic needs to pull bytes from the backend rather than from the local filesystem. At the same time, replace the hardcoded `$audioDir = '/var/www/html/audio'` / `$videoDir = '/var/www/html/video'` literals with `getenv('MEDIA_LOCAL_AUDIO_DIR')` / `getenv('MEDIA_LOCAL_VIDEO_DIR')` — env vars already exist in `.env.j2` and group_vars. Do not replace these separately in Phase 5: the hardcoded paths and the `fopen()` filesystem calls are one coupled problem; fixing paths without fixing the filesystem calls creates false confidence and the files still break in Azure mode.
+Replace `is_file()` + `fopen()` with `MediaStorageService::exists()` and the new `MediaStorageService::download()` (Phase 10 design fix 1), staging files for `tar`; the `gighive-export/` archive upload uses the Managed Identity archive client (design fix 3). The export zip logic needs to pull bytes from the backend rather than from the local filesystem. At the same time, replace the hardcoded `$audioDir = '/var/www/html/audio'` / `$videoDir = '/var/www/html/video'` literals with `getenv('MEDIA_LOCAL_AUDIO_DIR')` / `getenv('MEDIA_LOCAL_VIDEO_DIR')` — env vars already exist in `.env.j2` and group_vars. Do not replace these separately in Phase 5: the hardcoded paths and the `fopen()` filesystem calls are one coupled problem; fixing paths without fixing the filesystem calls creates false confidence and the files still break in Azure mode.
 
 **Import workers** (`import_media_zip_worker.php`, `import_media_zip_worker_azure.php`, `iphone_import_worker.php`):  
-Replace `copy()` / `fopen($dest, 'wb')` into local paths with `MediaStorageService::put()`. Replace the `is_dir('/var/www/html/audio')` hard guard and all hardcoded container paths with `getenv('MEDIA_LOCAL_AUDIO_DIR')` / `getenv('MEDIA_LOCAL_VIDEO_DIR')` / `getenv('MEDIA_LOCAL_THUMB_DIR')`. Same rationale — fix paths and filesystem calls together, not separately.
+Replace `copy()` / `fopen($dest, 'wb')` into local paths with `exists()` + `MediaStorageService::put()` from a temp file (Phase 10 design fixes 2, 4, 5). Replace the `is_dir('/var/www/html/audio')` hard guard and all hardcoded container paths with `getenv('MEDIA_LOCAL_AUDIO_DIR')` / `getenv('MEDIA_LOCAL_VIDEO_DIR')` / `getenv('MEDIA_LOCAL_THUMB_DIR')`. Same rationale — fix paths and filesystem calls together, not separately.
 
 **Manifest status checks** (`import_manifest_upload_finalize.php`, `import_manifest_upload_start.php`):  
 Replace `is_file($mediaPath)` / `is_file($thumbPath)` with `MediaStorageService::exists()`.
@@ -4998,6 +5038,10 @@ Replace `is_file($mediaPath)` / `is_file($thumbPath)` with `MediaStorageService:
 **`clear_media_files.php`** — update `MEDIA_SEARCH_DIRS` → `MEDIA_LOCAL_AUDIO_DIR` / `MEDIA_LOCAL_VIDEO_DIR` in Phase 5 at the same time `MEDIA_SEARCH_DIRS` is retired from `.env.j2`; the local deletion logic itself stays intact. The existing Azure guard already handles Phase 11 correctly — no further changes needed at that phase.
 
 **`export_media.php`** — scan and size estimates; replace `is_file()` / `filesize()` with `MediaStorageService` list/meta calls, or add an Azure guard that skips the local scan and queries Blob metadata instead.
+
+**`db/delete_media_files.php`** — replace `unlink()` of media file and thumbnail with `MediaStorageService::delete()` for both keys.
+
+**`admin_system_stats.php`** — replace `glob()` + `filesize()` with `MediaStorageService::list()` + `getMeta()`; retire `disk_free_space()` in Azure mode (Phase 10 table).
 
 #### Files confirmed safe for all phases
 
