@@ -85,6 +85,42 @@ known issue at current scale; revisit if profiling shows it.
 This is a migration-window-only class and must not persist in the codebase beyond Tranche 2.
 Delete after Phase 11 step 9 backfill is verified complete.
 
+#### Route `api/guest-stream.php` through `MediaStorageService`
+**Current location:** `ansible/roles/docker/files/apache/webroot/api/guest-stream.php`
+**Gap:** Guest video streaming (`stream_url` returned by `guest-gallery.php` → `GET /guest-stream.php?nonce=…&job_id=…`)
+resolves `file_relpath` against the webroot and serves it with `is_file()` / `fopen()` /
+`readfile()`, including its own `Range` handling. It never calls `MediaStorageService`, so the
+Phase 4 claim that "the direct filesystem read path is closed" does not hold for this endpoint.
+`guest-gallery.php` already uses `MediaStorageService::make()->exists()` for thumbnails; only the
+stream path bypasses the service.
+**Impact:** Works in `local` mode today. In `azure_blob` mode guest streams return
+`404 file not found on disk` for any asset that exists only in Blob.
+**Action:** Replace the disk read with `MediaStorageService::make()->getMeta()` /
+`stream()` / `streamRange()` (same pattern as `media-stream.php`), deriving `type`/`key`
+from the asset `checksum_sha256` + extension instead of `file_relpath`.
+**Verification:** Add a `post_build_checks` task that requests a guest stream with a valid
+nonce and asserts `206` on a `Range: bytes=0-99` request; re-run it with
+`GIGHIVE_MEDIA_STORAGE_BACKEND=azure_blob` during Tranche 2.
+**When:** Before Phase 11 Blob cutover (Tranche 2).
+
+#### Admin media tooling bypasses `MediaStorageService` (local paths)
+**Current location:** `admin/*.php`, `db/delete_media_files.php`
+**Gap:** No file under `admin/` uses `MediaStorageService`. Besides the four
+`AZURE_BLOB_SAS_TOKEN` files listed above, the local-mode admin tools read and write the
+media directories directly, for example:
+- `admin/clear_media_files.php` — `unlink()` over `MEDIA_LOCAL_AUDIO_DIR` / `MEDIA_LOCAL_VIDEO_DIR` / `MEDIA_LOCAL_THUMB_DIR`
+- `db/delete_media_files.php` — `unlink()` of the media file and thumbnail
+- `admin/export_media_worker.php` — hard-coded `/var/www/html/audio` and `/var/www/html/video`
+- `admin/import_media_zip_worker.php` — writes into hard-coded `/var/www/html/audio` / `/var/www/html/video`
+**Impact:** Each admin feature carries its own local vs `_azure` code path instead of the single
+backend switch. In `azure_blob` mode, delete/clear actions would leave Blob objects behind, and
+import/export depend on the separate `_azure` workers staying in sync.
+**Action:** Audit all `admin/` and `db/` media read/write/delete paths (including
+`iphone_import_worker.php` and the `import_manifest_*` flow) and route them through
+`MediaStorageService` (`put`, `delete`, `list`, `exists`). Fold into the Phase 10 work that
+retires `AZURE_BLOB_SAS_TOKEN`, so the `_azure` worker variants can be deleted.
+**When:** Tranche 2 (Phase 10).
+
 ---
 
 ## `tus_local_staging_dir` group_vars gap (pre-existing)
