@@ -340,6 +340,9 @@ gighive_host: "{{ ansible_host }}"                  # can be an IP or hostname
 gighive_validate_certs: false
 gighive_hostname_for_host_header: ""     # set to "gighive" when using IP
 gighive_base_url: "{{ gighive_scheme }}://{{ gighive_host }}"
+# Public URL in front of this host (Cloudflare), e.g. "https://dev.gighive.app". When set,
+# post_build_checks T-169..T-172 also run the admin Origin-guard checks through it.
+gighive_public_base_url: ""
 gighive_auth_probe_url: "{{ gighive_scheme }}://{{ gighive_host }}/db/database.php"
 gighive_auth_probe_insecure: true
 

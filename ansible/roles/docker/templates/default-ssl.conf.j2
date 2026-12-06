@@ -61,6 +61,21 @@
 
     RewriteEngine On
 
+    # Cross-site request guard for state-changing /admin/ and /db/ requests
+    # (docs/reference/problem_security_admin_exposure.md). Runs before the Basic Auth
+    # <Location> blocks, so a forged request gets 403 without reaching auth or PHP.
+    # Requests without Origin / Sec-Fetch-Site (curl, Ansible, native apps) are not affected.
+    RewriteCond %{REQUEST_METHOD} ^(POST|PUT|PATCH|DELETE)$
+    RewriteCond %{REQUEST_URI} ^/(admin|db)/
+    RewriteCond %{HTTP:Sec-Fetch-Site} ^(cross-site|same-site)$ [NC]
+    RewriteRule ^ - [F]
+
+    RewriteCond %{REQUEST_METHOD} ^(POST|PUT|PATCH|DELETE)$
+    RewriteCond %{REQUEST_URI} ^/(admin|db)/
+    RewriteCond %{HTTP:Origin} .
+    RewriteCond "%{HTTP:Origin}#https://%{HTTP_HOST}" "!^(.+)#\1$" [NC]
+    RewriteRule ^ - [F]
+
     # Guest QR upload token detection — allows bypassing Basic Auth on token-authenticated paths.
     # Apache only uses this as a forward gate; PHP and tusd are the authoritative token validators.
     SetEnvIf X-Upload-Token .+ upload_token_auth

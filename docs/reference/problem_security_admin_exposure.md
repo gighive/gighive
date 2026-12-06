@@ -1,10 +1,10 @@
 ---
-description: RCA for cross-site request exposure of Basic Auth-protected /admin and /db POST endpoints, with the Apache Origin/Sec-Fetch-Site fix plan
+description: RCA for cross-site request exposure of Basic Auth-protected /admin and /db POST endpoints, and the Apache Origin/Sec-Fetch-Site fix
 ---
 
 # Problem: Admin and DB POST Endpoints Exposed to Cross-Site Requests
 
-**Status:** Open — fix planned, not yet implemented
+**Status:** Fix implemented in this PR; pending rollout (gighive2 → staging → prod)
 **Date:** 2026-12-06
 **Environments examined:** gighive2 (`https://192.168.1.50`, public `https://dev.gighive.app`), gighive (`https://192.168.1.130`, public `https://staging.gighive.app`)
 **Related:** Devin Review finding on gighive PR #51 (Phase 10, media library delete / clear media files)
@@ -47,7 +47,7 @@ Devin Review flagged that `admin/clear_media_files.php` and `db/delete_media_fil
 
 ### 2. Checking that an Origin check would work behind Cloudflare Tunnel
 
-**Risk:** the planned check compares `Origin` with `https://` + `Host`. If the tunnel rewrote `Host` (cloudflared's `originRequest.httpHostHeader`, e.g. to `192.168.1.50`), every valid admin POST via `dev.gighive.app` would get 403.
+**Risk:** the check compares `Origin` with `https://` + `Host`. If the tunnel rewrote `Host` (cloudflared's `originRequest.httpHostHeader`, e.g. to `192.168.1.50`), every valid admin POST via `dev.gighive.app` would get 403.
 
 **Diagnostics:**
 
@@ -181,15 +181,15 @@ Browsers attach cached Basic Auth credentials to later requests to the same site
 
 ## Resolution
 
-Planned, one PR. Not yet implemented.
-
 1. **Apache rule** in `ansible/roles/docker/templates/default-ssl.conf.j2`, at VirtualHost level so it runs before the `<Location>` auth blocks. For `REQUEST_METHOD` in `POST, PUT, PATCH, DELETE` and `REQUEST_URI` matching `^/(admin|db)/`, return `403` when:
    - `Sec-Fetch-Site` is `cross-site` or `same-site`, **or**
    - `Origin` is present (including `null`) and is not `https://` + `%{HTTP_HOST}`.
 
    Requests with neither header (curl, Ansible, scripts) pass unchanged. Non-default ports work because both `Origin` and `Host` include the port.
 
-2. **GET audit.** Review the endpoints above for any action that changes state on `GET`. The rule doesn't cover those, so convert them to POST in the same PR or list them as follow-ups.
+   Implemented as two `RewriteCond`/`RewriteRule … [F]` blocks directly after `RewriteEngine On`. The Host comparison uses a back-reference, `"%{HTTP:Origin}#https://%{HTTP_HOST}" "!^(.+)#\1$" [NC]`, so it needs no per-host configuration.
+
+2. **GET audit (done, no changes needed).** Every `admin/*.php` and `db/*.php` file that writes to the database or filesystem either requires POST, is a CLI-only worker (`PHP_SAPI` check, or started by `exec` with `--job_id`), or is a library. The only writes reachable by GET are in `export_media_status.php`, `export_media_download.php`, `import_media_zip_status.php` and `import_media_zip_scan_status.php`: each removes its own temp job directory under `/tmp` once the job is finished or stale, keyed by a random `job_id` that an attacker can't guess. None changes media, the database or settings.
 
 3. **Out of scope:**
    - `/api/*` and `/files/*` (iPhone app and guest uploads, upload-token auth);
@@ -198,13 +198,32 @@ Planned, one PR. Not yet implemented.
 
 ## Verification
 
-- **New `post_build_checks` tasks**, against a harmless POST (`/admin/export_media.php` with an invalid `mode`, which returns 400). Run against `gighive_base_url`, and also through the public hostname when one is set (e.g. `dev.gighive.app`):
+- **New `post_build_checks` tasks T-169–T-172.** They send a harmless POST (`/admin/export_media.php` with `mode=build`, which only returns 410) to `gighive_base_url`. They also go through `gighive_public_base_url` when it's set (e.g. `https://dev.gighive.app`):
 
-  | Request | Expected |
+  | Task | Request | Expected |
+  |---|---|---|
+  | T-169 | `/admin/`, `Origin: https://gighive-origin-probe.invalid`, `Sec-Fetch-Site: cross-site`, no credentials | 403 (before auth) |
+  | T-170 | `/db/delete_media_files.php`, `Origin` only, no credentials | 403 |
+  | T-171 | `/admin/`, `Origin: https://<host>`, `Sec-Fetch-Site: same-origin`, Basic Auth | 410 |
+  | T-172 | `/admin/`, no `Origin`/`Sec-Fetch-Site`, Basic Auth | 410 |
+
+- **Rule test (before merge).** The two rule blocks were run in a stock `httpd:2.4` (2.4.71) container, with `/admin/` and `/db/` Basic Auth matching production:
+
+  | Request | Result |
   |---|---|
-  | `Origin: https://evil.example` | 403 |
-  | `Origin: https://<host>` | not 403 |
-  | no `Origin` | not 403 |
+  | same-origin `Origin` + `Sec-Fetch-Site: same-origin`, with auth | 200 |
+  | same-origin, no auth | 401 |
+  | no `Origin`/`Sec-Fetch-Site`, with auth | 200 |
+  | `Origin: https://evil.example` + `cross-site`, with or without auth | 403 |
+  | `Origin` mismatch only / `Sec-Fetch-Site: same-site` only | 403 |
+  | `Origin: https://staging.gighive.app` → Host `dev.gighive.app` | 403 |
+  | `Origin: null` | 403 |
+  | `Origin: http://192.168.1.50` (scheme mismatch) | 403 |
+  | `Origin: https://dev.gighive.app.evil` / `https://dev` | 403 |
+  | Host `192.168.1.50:8443`, `Origin: https://192.168.1.50:8443` | 200 |
+  | Host `DEV.gighive.app`, `Origin: https://dev.gighive.app` | 200 |
+  | DELETE cross-site | 403 |
+  | GET cross-site / POST `/api/` cross-site | 200 (not covered, by design) |
 
 - **gighive2 regression:** the normal playbook plus `playwright_admin_tests` and `upload_tests`. Admin pages work at both `https://192.168.1.50` and `https://dev.gighive.app`.
 - **Browser check:** a page served from another origin auto-submits a form to `/admin/export_media.php` while logged in. Expect 403 in the Network tab and no PHP execution.
