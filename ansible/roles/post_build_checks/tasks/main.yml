@@ -2326,13 +2326,15 @@
 
 # --- T-169..T-172: cross-site request guard on /admin and /db (default-ssl.conf.j2) ---
 # docs/reference/problem_security_admin_exposure.md. Probe: POST /admin/export_media.php with
-# mode=build, which only returns 410 (deprecated) and changes nothing.
+# mode=build, which changes nothing: PHP returns 410 (deprecated), or 404 when no media exists yet.
+# Either code means the request got past the guard and Basic Auth. The public URL (Cloudflare edge)
+# always validates TLS because T-171/T-172 send the admin password.
 - name: "Origin guard: compute expected same-origin values"
   ansible.builtin.set_fact:
     t169_host: "{{ gighive_hostname_for_host_header if (gighive_hostname_for_host_header | length) > 0 else (gighive_base_url | urlsplit('netloc')) }}"
     t169_targets: >-
-      {{ [{'url': gighive_base_url, 'host': (gighive_hostname_for_host_header if (gighive_hostname_for_host_header | length) > 0 else (gighive_base_url | urlsplit('netloc'))), 'set_host': (gighive_hostname_for_host_header | length) > 0}]
-         + ([{'url': gighive_public_base_url, 'host': (gighive_public_base_url | urlsplit('netloc')), 'set_host': false}]
+      {{ [{'url': gighive_base_url, 'host': (gighive_hostname_for_host_header if (gighive_hostname_for_host_header | length) > 0 else (gighive_base_url | urlsplit('netloc'))), 'set_host': (gighive_hostname_for_host_header | length) > 0, 'validate_certs': gighive_validate_certs}]
+         + ([{'url': gighive_public_base_url, 'host': (gighive_public_base_url | urlsplit('netloc')), 'set_host': false, 'validate_certs': true}]
             if (gighive_public_base_url | default('') | length) > 0 else []) }}
   tags: [smoke]
 
@@ -2342,7 +2344,7 @@
     method: POST
     body_format: form-urlencoded
     body: { mode: build }
-    validate_certs: "{{ gighive_validate_certs }}"
+    validate_certs: "{{ item.validate_certs }}"
     status_code: 403
     headers: "{{ {'Origin': 'https://gighive-origin-probe.invalid', 'Sec-Fetch-Site': 'cross-site'} | combine({'Host': item.host} if item.set_host else {}) }}"
   loop: "{{ t169_targets }}"
@@ -2356,7 +2358,7 @@
     method: POST
     body_format: json
     body: {}
-    validate_certs: "{{ gighive_validate_certs }}"
+    validate_certs: "{{ item.validate_certs }}"
     status_code: 403
     headers: "{{ {'Origin': 'https://gighive-origin-probe.invalid'} | combine({'Host': item.host} if item.set_host else {}) }}"
   loop: "{{ t169_targets }}"
@@ -2364,7 +2366,7 @@
   changed_when: false
   tags: [smoke]
 
-- name: "[T-171] Same-origin admin POST passes the guard (410 from PHP, not 403)"
+- name: "[T-171] Same-origin admin POST passes the guard (410/404 from PHP, not 403)"
   ansible.builtin.uri:
     url: "{{ item.url }}/admin/export_media.php"
     method: POST
@@ -2373,15 +2375,15 @@
     url_username: "admin"
     url_password: "{{ gighive_admin_password }}"
     force_basic_auth: true
-    validate_certs: "{{ gighive_validate_certs }}"
-    status_code: 410
+    validate_certs: "{{ item.validate_certs }}"
+    status_code: [404, 410]
     headers: "{{ {'Origin': 'https://' ~ item.host, 'Sec-Fetch-Site': 'same-origin'} | combine({'Host': item.host} if item.set_host else {}) }}"
   loop: "{{ t169_targets }}"
   loop_control: { label: "{{ item.url }}" }
   changed_when: false
   tags: [smoke]
 
-- name: "[T-172] Admin POST without Origin/Sec-Fetch-Site (curl, Ansible) passes the guard (410)"
+- name: "[T-172] Admin POST without Origin/Sec-Fetch-Site (curl, Ansible) passes the guard (410/404 from PHP)"
   ansible.builtin.uri:
     url: "{{ item.url }}/admin/export_media.php"
     method: POST
@@ -2390,8 +2392,8 @@
     url_username: "admin"
     url_password: "{{ gighive_admin_password }}"
     force_basic_auth: true
-    validate_certs: "{{ gighive_validate_certs }}"
-    status_code: 410
+    validate_certs: "{{ item.validate_certs }}"
+    status_code: [404, 410]
     headers: "{{ {'Host': item.host} if item.set_host else omit }}"
   loop: "{{ t169_targets }}"
   loop_control: { label: "{{ item.url }}" }

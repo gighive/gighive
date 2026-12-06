@@ -198,14 +198,14 @@ Browsers attach cached Basic Auth credentials to later requests to the same site
 
 ## Verification
 
-- **New `post_build_checks` tasks T-169–T-172.** They send a harmless POST (`/admin/export_media.php` with `mode=build`, which only returns 410) to `gighive_base_url`. They also go through `gighive_public_base_url` when it's set (e.g. `https://dev.gighive.app`):
+- **New `post_build_checks` tasks T-169–T-172.** They send a harmless POST (`/admin/export_media.php` with `mode=build`, which changes nothing and returns 410, or 404 when there's no media yet) to `gighive_base_url`. They also go through `gighive_public_base_url` when it's set (e.g. `https://dev.gighive.app`):
 
   | Task | Request | Expected |
   |---|---|---|
   | T-169 | `/admin/`, `Origin: https://gighive-origin-probe.invalid`, `Sec-Fetch-Site: cross-site`, no credentials | 403 (before auth) |
   | T-170 | `/db/delete_media_files.php`, `Origin` only, no credentials | 403 |
-  | T-171 | `/admin/`, `Origin: https://<host>`, `Sec-Fetch-Site: same-origin`, Basic Auth | 410 |
-  | T-172 | `/admin/`, no `Origin`/`Sec-Fetch-Site`, Basic Auth | 410 |
+  | T-171 | `/admin/`, `Origin: https://<host>`, `Sec-Fetch-Site: same-origin`, Basic Auth | 410 or 404 |
+  | T-172 | `/admin/`, no `Origin`/`Sec-Fetch-Site`, Basic Auth | 410 or 404 |
 
 - **Rule test (before merge).** The two rule blocks were run in a stock `httpd:2.4` (2.4.71) container, with `/admin/` and `/db/` Basic Auth matching production:
 
