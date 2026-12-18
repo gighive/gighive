@@ -699,6 +699,11 @@
     test_command: whoami
   when: reboot_required.stat.exists
 
+- name: Wait 30 seconds for Docker to restore containers after reboot
+  ansible.builtin.wait_for:
+    timeout: 30
+  when: reboot_required.stat.exists
+
 - name: Wait for SSH to come back (60s)
   ansible.builtin.wait_for_connection:
     timeout: 60
