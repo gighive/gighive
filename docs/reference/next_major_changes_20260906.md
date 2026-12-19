@@ -39,6 +39,7 @@
 17. `refactor_storage_media_rest_endpoint_followons.md` — Maintenance role skeleton + guest hard-delete to clear files lingering on disk after soft-delete
 18. `refactor_quickstart_specific_template.md` — Quickstart-specific compose template to keep OSB distribution in sync with the app
 19. `refactor_mcp_server_telemetry_connection.md` — Expose telemetry DB via MCP without disturbing app DB tools
+24. `problem_server_did_not_honor_range_request.md` — Apache origin intermittently returns HTTP 200 to ranged media GETs; iOS patched 2026-12-09 to slice the window client-side — root fix is the Apache-side investigation
 23. SonarCloud maintainability + duplication cleanup — Batched by PHP directory; after item 22
 
 **Implementation-Blocked**
@@ -269,6 +270,7 @@ Scope:
 | `refactor_storage_media_rest_endpoint_followons.md` | Maintenance role skeleton + guest hard-delete (files linger on disk after soft-delete); hygiene before SaaS storage costs accumulate | 5 |
 | `refactor_quickstart_specific_template.md` | Quickstart-specific compose template; keeps OSB distribution in sync with evolving app | 5 |
 | `refactor_mcp_server_telemetry_connection.md` | Expose telemetry DB through MCP without disturbing app DB tools; developer productivity | 4.5 |
+| 24. `problem_server_did_not_honor_range_request.md` | Apache intermittently answers `Range` requests with HTTP 200 (origin-side — `cf-cache-status` MISS/BYPASS both prove the bad 200 is Apache's, not the CDN's). iOS tolerance patch shipped 2026-12-09 (slice requested window out of the full body). Real fix = the doc's deferred Apache steps: `%{Range}i`/`%{Content-Range}o` access logging, `apachectl graceful`, `/var/cache/apache2` clear, then reassess | 6 |
 | 23. SonarCloud maintainability + duplication cleanup | 903 maintainability issues, 10.7% duplication (2026-11-22). Batch by PHP directory; skip auth code until JWT/OIDC land; `php:S112` (243, generic exceptions) waits for item 22 coverage. Verify each batch with the four Ansible test roles on gighive2 | 4.5 |
 
 ---
@@ -369,6 +371,6 @@ Importance: 9/10. Readiness: 3/10. Revisit after item 3 is deployed.
 | SaaS critical path — IdP setup | 1 (Google + Microsoft app registrations) |
 | SaaS critical path — auth | 2 (JWT implementation), 3 (OIDC) |
 | Trivial code change (< 1 day) | 5, 8, 9, 10, 11 |
-| Small focused change (1–3 days) | 6 (deploy only), 7, 21 |
+| Small focused change (1–3 days) | 6 (deploy only), 7, 21, 24 |
 | Medium refactor (1–2 weeks) | 12, 14, 15, 22, 23 |
 | Implementation-blocked | `feature_saas_pricing_model.md` (needs item 3 first) |

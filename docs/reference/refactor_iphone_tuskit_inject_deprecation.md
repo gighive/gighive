@@ -1,8 +1,16 @@
-# TUSKit Deprecated Init: Custom URLSession Delegate Injection
+# TUSKit Custom URLSession Delegate Injection (Deprecated Init Resolved)
 
-## Problem
+## Status
 
-`TUSUploadClient` triggers a Swift deprecation warning:
+**Resolved** — migrated off the deprecated init on 2026-12-07 using the non-deprecated
+`session:`-based overload added in TUSKit. This document is retained as historical context
+for why the `allowInsecure` path passes a custom `URLSession`.
+
+---
+
+## Problem (Historical)
+
+`TUSUploadClient` triggered a Swift deprecation warning:
 
 ```
 'init(server:sessionIdentifier:storageDirectory:session:chunkSize:supportedExtensions:
@@ -10,43 +18,55 @@ reportingQueue:generateHeaders:)' is deprecated: Use the
 init(server:sessionIdentifier:sessionConfiguration:...) initializer instead.
 ```
 
-The deprecated `session:`-based initializer is **intentionally kept** for the `allowInsecure`
-(local dev) path. The reason is documented below.
+The deprecated `session:`-based initializer was **intentionally kept** for the `allowInsecure`
+(local dev) path because it was, at the time, the only way to inject
+`InsecureTrustDelegate` for TLS bypass on local dev instances with self-signed certificates.
 
 ---
 
-## Why the Deprecated Init Is Required
+## Resolution
 
-TUSKit's preferred initializer is:
+TUSKit 3.7.0 (pinned in `GigHive/project.yml`, `Package.resolved`) ships a third, non-deprecated
+initializer that still accepts a fully-constructed `URLSession`:
 
 ```swift
-TUSClient(server:sessionIdentifier:sessionConfiguration:storageDirectory:
-          chunkSize:supportedExtensions:reportingQueue:generateHeaders:)
+@available(iOS 15.0, macOS 12.0, watchOS 8.0, *)
+public init(server: URL, storageDirectory: URL? = nil,
+            session: URLSession = URLSession.shared, chunkSize: Int = 500 * 1024,
+            supportedExtensions: [TUSProtocolExtension] = [.creation],
+            reportingQueue: DispatchQueue = DispatchQueue.main,
+            generateHeaders: HeaderGenerationHandler? = nil) throws
 ```
 
-This init constructs its own `URLSession` internally from the provided
-`URLSessionConfiguration`. **It does not accept a `URLSessionDelegate`**, so there is no way
-to inject `InsecureTrustDelegate` through it.
+The `allowInsecure` path in `TUSUploadClient.swift` was migrated to this overload, eliminating
+the deprecation warning while keeping `InsecureTrustDelegate` injection.
 
-The deprecated `session:`-based init does accept a fully constructed `URLSession`, which means
-a custom delegate (`InsecureTrustDelegate.shared`) can be passed in to bypass TLS certificate
-validation on local dev instances with self-signed certificates.
+Verified constraints:
+
+- The init throws `TUSClientError.customURLSessionWithBackgroundConfigurationNotSupported` if
+  `session.configuration.sessionSendsLaunchEvents == true`. `ephemeral` configuration returns
+  `false` — safe.
+- `sessionIdentifier` is derived from `session.configuration.identifier ?? ""`. `identifier`
+  is a get-only property on `URLSessionConfiguration`, so the identifier becomes `""` for the
+  ephemeral session. Harmless: nothing in the app reads `tusClient.sessionIdentifier` or calls
+  `registerBackgroundHandler(_:forSession:)` (its only consumer inside TUSKit).
+- Requires iOS 15+; the app floor is iOS 17.
 
 ---
 
-## Current Implementation (as of Jun 2026)
+## Current Implementation (as of Dec 2026)
 
 ```swift
 if allowInsecure {
-    // Uses deprecated init so InsecureTrustDelegate can be injected.
+    // session: init required (not sessionConfiguration:): the sessionConfiguration: init
+    // constructs its own URLSession internally and cannot accept InsecureTrustDelegate.
     let session = URLSession(configuration: cfg,
                              delegate: InsecureTrustDelegate.shared,
                              delegateQueue: nil)
     self.tusClient = try TUSClient(
         server: tusBaseURL,
-        sessionIdentifier: "GigHiveTUS",
         storageDirectory: URL(string: "TUS"),
-        session: session,           // deprecated path
+        session: session,           // non-deprecated session: overload
         ...
     )
 } else {
@@ -54,50 +74,29 @@ if allowInsecure {
     self.tusClient = try TUSClient(
         server: tusBaseURL,
         sessionIdentifier: "GigHiveTUS",
-        sessionConfiguration: cfg,  // preferred path, no deprecation warning
+        sessionConfiguration: cfg,
         storageDirectory: URL(string: "TUS"),
         ...
     )
 }
 ```
 
-The `else` (production) path already uses the preferred init and produces no warning.
-The `if allowInsecure` path is local-dev-only and keeps the deprecated init.
-
 ---
 
-## Refactor Triggers
+## Remaining Refactor Triggers
 
-Migrate away from the deprecated init when **any one** of the following is true:
+`InsecureTrustDelegate` and the entire `allowInsecure` TUSKit path can be removed when:
 
-1. **TUSKit adds delegate support to the new init** — if a future TUSKit release adds a
-   `sessionDelegate:` parameter to `init(server:sessionIdentifier:sessionConfiguration:...)`,
-   the insecure path can be updated to pass `InsecureTrustDelegate.shared` there.
-   Watch: https://github.com/tus/TUSKit/releases
-
-2. **Local dev servers get a trusted certificate** — if `*.gighive.internal` is signed by a CA
+1. **Local dev servers get a trusted certificate** — if `*.gighive.internal` is signed by a CA
    that is trusted by dev devices (see `refactor_iphone_security_insecure_tls_breaks_on_names.md`
-   Option 3), `InsecureTrustDelegate` becomes unnecessary and the entire `allowInsecure` TUSKit
-   path can be removed.
-
-3. **TUSKit is replaced** — if the upload library changes, redesign without the deprecated path.
-
----
-
-## Why Not Suppress the Warning Another Way
-
-Swift has no per-call-site deprecation suppression mechanism (no equivalent to Clang's
-`#pragma diagnostic push/pop`). The only suppression options are:
-
-- Mark the calling code itself as `@available(*, deprecated)` — propagates the deprecation
-  outward, which is worse.
-- Per-file `-suppress-warnings` build flag — silences all warnings for the file, reduces signal.
-- Accept the warning — chosen approach; it is accurate, intentional, and documented here.
+   Option 3), the delegate bypass becomes unnecessary and the insecure branch can be deleted,
+   leaving only the preferred `sessionConfiguration:` init.
+2. **TUSKit is replaced** — if the upload library changes, redesign without the custom session.
 
 ---
 
 ## Files Involved
 
-- `GigHive/Sources/App/TUSUploadClient.swift` — contains the conditional init with comment
-  referencing this document
+- `GigHive/Sources/App/TUSUploadClient.swift` — contains the conditional init; `allowInsecure`
+  branch uses the non-deprecated `session:` overload
 - `GigHive/Sources/App/UploadClient.swift` — `InsecureTrustDelegate` definition

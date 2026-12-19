@@ -1,7 +1,7 @@
 # Intermittent Range Request Failure for Large MP4
 
 **Date:** 2026-03-15
-**Status:** Open — intermittently reproducible, under investigation
+**Status:** Open — intermittently reproducible, under investigation (re-occurred 2026-12-09)
 **Severity:** High — blocks playback of large video files when it occurs
 
 ---
@@ -97,6 +97,40 @@ All subsequent range requests (8 total) also returned **206**.
 | **Content-Type** | `video/mp4` |
 | **Duration** | ~24 minutes (1494.6 seconds) |
 | **URL path** | `/video/aeee5ec8...mp4` |
+
+---
+
+## Failure Sequence — iOS App → Cloudflare → Apache
+
+Traced from app logs, dev.gighive.app, 2026-12-09 (re-occurrence on small files:
+9.7 MB, 46 MB, and 2.4 MB MP4s — the failure is **not** limited to large files).
+
+1. `AVPlayer` opens the item → `AVAssetResourceLoader` hands the loader a
+   `dataRequest` for `bytes=0-1` (metadata probe).
+2. `MediaResourceLoader` issues `GET /video/<hash>.mp4` with
+   `Range: bytes=0-1` + `Authorization: Basic …`.
+3. Response arrives **HTTP 200** (full file body) — `cf-cache-status: BYPASS`,
+   which proves Cloudflare forwarded to origin and did not serve or cache
+   anything; **the bad 200 is Apache's response**. `Accept-Ranges: bytes` is
+   still present — the server advertises range support while not honoring it.
+4. Loader `didReceive response`: `requestedRange && statusCode != 206` →
+   logs the ❌ diagnostic dump (`cf-cache-status`, `allHeaders`,
+   `requestedRange`, request/response headers).
+5. Loader calls `loadingRequest.finishLoading(error)` with
+   `GigHiveMediaResourceLoader` domain, code=200.
+6. `AVPlayerItem` → `.failed` (`AVFoundationErrorDomain -11800`,
+   "An unknown error occurred (200)").
+7. Player shows the failed state; no retry — playback never starts.
+
+Working path: step 3 returns **HTTP 206** → `contentInformationRequest`
+populated (`contentLength` from `Content-Range`,
+`isByteRangeAccessSupported = true`) → `didReceive data` streams the range →
+`readyToPlay` → playback. The same URL alternates 206/200 within seconds.
+
+Note on 2026-12-09 evidence: earlier failures showed `cf-cache-status: MISS`;
+this occurrence shows `BYPASS` — consistent either way (both mean the response
+came from origin; BYPASS is expected for authenticated requests since Apache
+emits `Cache-Control: private`).
 
 ---
 
@@ -201,8 +235,10 @@ server-side issue:
 
 ## Current Status
 
-- **Issue is intermittently reproducible** — large MP4 playback sometimes
+- **Issue is intermittently reproducible** — MP4 playback sometimes
   fails because the first ranged GET receives `HTTP 200` instead of `206`
+  (re-occurred 2026-12-09 on dev.gighive.app with 2.4 MB–46 MB files, so
+  size is not a factor)
 - **Apache origin is confirmed to be returning the bad `200`** — access logs
   show the same media GET recorded as `200` with full file length
 - **Cloudflare is not the primary source of the failure** — failing responses

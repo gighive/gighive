@@ -17,16 +17,16 @@
 
 **Phase 1 — Unified Player (`refactored_video_player_page.md`)**
 
-11. I will tap a guest gallery video card to verify that `UnifiedVideoPlayerView` opens and the Close button is visible.
-12. I will tap Close on the guest player to verify it dismisses cleanly and returns to the list with no stuck screens.
-13. I will sign in, navigate to the unified list, and tap an entry to verify that the loading overlay appears for the authenticated player path.
-14. I will tap Close on the authenticated player to verify it returns to the unified list.
+11. I will tap a guest gallery video card to verify that the player screen opens (`unified_player_screen` present). *(Updated in Phase 6 — player is now the AVKit fullscreen presentation for video.)*
+12. I will dismiss the guest player via the system affordance (AVKit ⌄ for video, nav-bar back for audio) to verify it closes cleanly and returns to the list with no stuck screens. *(Updated in Phase 6 — Close button removed.)*
+13. I will sign in, navigate to the unified list, and tap an entry to verify that the player screen opens for the authenticated path. *(Updated in Phase 6.)*
+14. I will dismiss the authenticated player via the system affordance to verify it returns to the unified list. *(Updated in Phase 6 — Close button removed.)*
 
 **Phase 2 — Unified List, Guest Path (`refactored_video_player_page.md`)**
 
 15. I will open a known approved guest gallery to verify that `UnifiedVideoListView` renders at least one video card.
 16. I will open a fresh guest gallery to verify that the "New" badge is visible on unviewed cards.
-17. I will tap a card and close the player to verify the "New" badge is gone for that row.
+17. I will tap a card and dismiss the player via the system affordance to verify the "New" badge is gone for that row. *(Updated in Phase 6 — dismissal is now via AVKit ⌄ / nav-bar back.)*
 18. I will open a guest gallery to verify that the flag button is present on cells and no search bar is rendered.
 
 **Phase 3 — Unified List, Authenticated Path (`refactored_video_player_page.md`)**
@@ -77,8 +77,10 @@ Test files live at:
 
 ```
 GigHive/GigHiveUITests/
-  GigHiveUITests.swift          ← Phase 0 smoke tests (main file)
+  GigHiveUITests.swift          ← Phase 0–5 UI tests (main file)
   GigHiveUITestsLaunchTests.swift  ← launch screenshot (boilerplate, leave as-is)
+GigHive/GigHiveTests/
+  GigHiveTests.swift            ← Phase 5 unit tests (XCTest, @testable import GigHive)
 ```
 
 ---
@@ -88,7 +90,7 @@ GigHive/GigHiveUITests/
 ### Xcode version
 
 Tested with **Xcode 26.2** (Build 17C52).  The test target deployment target is set to
-**iOS 14.0** to match the app's minimum.
+**iOS 17.0** to match the app's minimum.
 
 ### Simulator
 
@@ -106,16 +108,15 @@ xcrun simctl list devices available | grep 'iPhone 12'
 
 ### Test target deployment target
 
-The `GigHiveUITests` target must have `IPHONEOS_DEPLOYMENT_TARGET = 14.0` in both Debug and
-Release configurations in `project.pbxproj`.  When Xcode creates a UI test target it defaults
-to the current SDK version (e.g. 26.2), which causes:
+All test targets (`GigHiveUITests`, `GigHiveTests`) must have `IPHONEOS_DEPLOYMENT_TARGET = 17.0`
+in both Debug and Release configurations to match the app's minimum. The deployment target is
+declared once in `GigHive/project.yml` (`options.deploymentTarget.iOS`) and applied by XcodeGen
+to every target — never edit it in `project.pbxproj` or the Xcode GUI, because `xcodegen`
+regeneration overwrites it. When a simulator's OS is older than the target, Xcode reports:
 
 ```
 error: iPhone 12's iOS Simulator 17.5 doesn't match GigHiveUITests's iOS Simulator 26.2 deployment target
 ```
-
-This was fixed by editing the two `GigHiveUITests` build configurations in `project.pbxproj`
-(UUIDs `D828984B` and `D828984C`) and setting `IPHONEOS_DEPLOYMENT_TARGET = 14.0` in each.
 
 ---
 
@@ -247,10 +248,10 @@ Add as `// MARK: - Phase 1 — Unified Player` in `GigHiveUITests.swift`.
 
 | Test | Needs credentials | What it verifies |
 |---|---|---|
-| `testGuestPlayerOpensFromGallery` | `GH_TEST_GUEST_NONCE` | Tapping a `unified_list_video_cell` opens `UnifiedVideoPlayerView`; `unified_player_close_button` visible |
-| `testGuestPlayerCloseButtonDismisses` | `GH_TEST_GUEST_NONCE` | Tapping `unified_player_close_button` returns to the list; no stuck screen |
-| `testAuthPlayerOpensAndShowsOverlay` | Yes | After login + `--uitest-navigate-unified-list`, tapping a cell shows `unified_player_overlay` |
-| `testAuthPlayerCloseButtonDismisses` | Yes | `unified_player_close_button` dismisses authenticated player back to the unified list |
+| `testGuestPlayerOpensFromGallery` | `GH_TEST_GUEST_NONCE` | Tapping a `unified_list_video_cell` opens the player; `unified_player_screen` present *(updated Phase 6)* |
+| `testGuestPlayerSystemDismissReturnsToList` | `GH_TEST_GUEST_NONCE` | System dismiss affordance (AVKit ⌄ / nav-bar back) returns to the list; no stuck screen *(renamed + updated Phase 6; was `testGuestPlayerCloseButtonDismisses`)* |
+| `testAuthPlayerOpensAndShowsOverlay` | Yes | After login + `--uitest-navigate-unified-list`, tapping a cell shows `unified_player_screen` *(updated Phase 6)* |
+| `testAuthPlayerSystemDismissReturnsToList` | Yes | System dismiss affordance closes the authenticated player back to the unified list *(renamed + updated Phase 6; was `testAuthPlayerCloseButtonDismisses`)* |
 
 > Full playback cannot be asserted in XCUITest because `AVPlayerViewController` rendering is opaque to the accessibility tree. These tests assert navigation and overlay state only. KVO log-tag verification is done manually per the Step 6 checklist in `refactored_video_player_page.md`.
 
@@ -300,7 +301,7 @@ Add as `// MARK: - Phase 4 — Authenticated Delete` in `GigHiveUITests.swift`.
 
 ## Test Inventory — Phase 5 (Server-Authoritative Delete Eligibility)
 
-UI tests 29–30 are implemented in `GigHiveUITests.swift` under `// MARK: - Phase 5 — Server-Authoritative Delete Eligibility`. Unit tests 31–32 require a `GigHiveTests` unit-test Xcode target (XCTest, not XCUITest) with `@testable import GigHive`. That target does not yet exist in `project.yml` — add it via XcodeGen before implementing 31–32.
+UI tests 29–30 are implemented in `GigHiveUITests.swift` under `// MARK: - Phase 5 — Server-Authoritative Delete Eligibility`. Unit tests 31–32 are implemented in `GigHiveTests/GigHiveTests.swift` under `// MARK: - Phase 5` in the `GigHiveTests` unit-test target (XCTest, not XCUITest) with `@testable import GigHive`. The target is declared in `project.yml` (type `bundle.unit-test`, dependency on `GigHive`) and wired into the `GigHive` scheme `testTargets`.
 
 > **Prerequisite:** Phase 2 of `refactor_video_player_page_delete_eligibility.md` must be deployed to the dev server before UI tests 29–30 will produce meaningful results. Unit tests 31–32 have no server dependency.
 
@@ -308,8 +309,8 @@ UI tests 29–30 are implemented in `GigHiveUITests.swift` under `// MARK: - Pha
 |---|---|---|---|---|
 | `testDelEligUploaderNoDeleteButtonForGuestUpload` | `GigHiveUITests.swift` | ✅ Implemented | `GH_TEST_HOST` + `GH_TEST_UPLOADER_USER` + `GH_TEST_UPLOADER_PASS` | Signs in as `uploader`, navigates to unified list, waits for ≥ 1 `unified_list_video_cell`, then asserts `unified_list_delete_button` does not exist anywhere in the list. **Fixture precondition:** the test dev server must contain only guest-uploaded assets for this uploader account — no authenticated uploads — so the server returns `can_delete: false` for every entry. If the uploader has any authenticated uploads on the test server, those would receive `can_delete: true` and produce a ✕, breaking the assertion. See precondition note in `refactor_video_player_page_delete_eligibility.md` Phase 3 tests. |
 | `testDelEligAdminSeesDeleteButton` | `GigHiveUITests.swift` | ✅ Implemented | `GH_TEST_HOST` + `GH_TEST_USER` (admin) + `GH_TEST_PASS` | Signs in as `admin`, navigates to unified list, waits for ≥ 1 `unified_list_video_cell`, asserts `unified_list_delete_button` exists on at least one cell. Server returns `can_delete: true` for admin on all entries. |
-| `testDelEligMissingCanDeleteDecodesAsFalse` | `GigHiveTests.swift` | ⏳ Blocked on GigHiveTests target | None — pure unit test | Decodes a synthetic `MediaEntry` JSON string that omits the `can_delete` field. Asserts the resulting `entry.canDelete == false` with no crash or decode error. Validates backward compatibility with pre-Phase-2 server responses. |
-| `testDelEligGuestUploadDoesNotWriteTokenStore` | `GigHiveTests.swift` | ⏳ Blocked on GigHiveTests target | None — pure unit test | Calls the guest upload finalize code path in isolation (injecting a mock finalize response with a `delete_token`). Asserts `UploaderDeleteTokenStore.load(host: "test.host")` returns an empty array — confirming the guest path never writes to the authenticated token store. |
+| `testDelEligMissingCanDeleteDecodesAsFalse` | `GigHiveTests.swift` | ✅ Implemented | None — pure unit test | Decodes a synthetic `MediaEntry` JSON string that omits the `can_delete` field. Asserts the resulting `entry.canDelete == false` with no crash or decode error. Validates backward compatibility with pre-Phase-2 server responses. |
+| `testDelEligGuestUploadDoesNotWriteTokenStore` | `GigHiveTests.swift` | ✅ Implemented | None — pure unit test | Calls `persistGuestUploadRecord(from:eventName:baseURLString:)` — the guest upload finalize persistence path extracted into `FinalizeResponseHandler.swift` — with a mock `FinalizeResponse` containing a `delete_token`. Asserts a `GuestUploadRecord` is persisted and `UploaderDeleteTokenStore.load(host:)` returns an empty array — confirming the guest path never writes to the authenticated token store. |
 
 **Manual verification only — Phase 5:**
 
@@ -317,6 +318,25 @@ UI tests 29–30 are implemented in `GigHiveUITests.swift` under `// MARK: - Pha
 |---|---|
 | After Phase 3 ships: confirmed authenticated delete succeeds and row disappears | Requires a real, valid `can_delete: true` entry with a valid token; destructive server write |
 | Post-403 list reload hides ✕ for the affected entry | Requires a controllable 403 trigger; timing-based between reload and UI update |
+
+## Test Inventory — Phase 6 (Player Screen Integration)
+
+`feature_iphone_player_screen_integration.md`. Implemented in `GigHiveUITests.swift` under `// MARK: - Phase 6 — Player Screen Integration`. Video files now open the **AVKit fullscreen presentation** — an `AVPlayerViewController` embedded in a `.fullScreenCover` that auto-enters fullscreen via `entersFullScreenWhenPlaybackBegins` (a real modal `present()` was tried first and self-dismissed ~250 ms — AVKit owns its fullscreen container); audio files still push the custom screen. The custom `unified_player_close_button` was removed — dismissal is the system affordance: AVKit's `⌄`/Done control (video fullscreen) or the nav-bar back button (audio push). Tests locate it via the `playerDismissControl()` helper (fallback: `unified_player_back`, visible only when the fullscreen UI isn't covering it).
+
+| Test | Needs credentials | What it verifies |
+|---|---|---|
+| `testPlayerModalShowsSystemDismiss` | `GH_TEST_GUEST_NONCE` | Player cover opens with `unified_player_screen`; `unified_player_close_button` does **not** exist; a system dismissal affordance is present |
+| `testPlayerModalLandscapeKeepsPlayer` | `GH_TEST_GUEST_NONCE` | `XCUIDevice` rotation to landscape and back leaves `unified_player_screen`/player intact; dismissal returns to `unified_list_video_cell` |
+
+**Phase 1 tests updated in this phase** (same change window — identifier removal breaks them otherwise): `testGuestPlayerOpensFromGallery` and `testAuthPlayerOpensAndShowsOverlay` now assert `unified_player_screen`; `testGuestPlayerCloseButtonDismisses` → `testGuestPlayerSystemDismissReturnsToList` and `testAuthPlayerCloseButtonDismisses` → `testAuthPlayerSystemDismissReturnsToList` now tap the system dismiss affordance; `testGuestNewBadgeClearsAfterPlay` dismisses via the same.
+
+**Manual verification only — Phase 6:**
+
+| Item | Why manual |
+|---|---|
+| AVKit `⌄` button renders in the fullscreen presentation (auto-entered via `entersFullScreenWhenPlaybackBegins`) and tapping it returns to the list via `willEndFullScreenPresentation` → cover dismiss | Core design assumption — `playerViewControllerShouldDismiss` is tvOS-only; on-device check in feature-doc Phase 1 |
+| Video fills the screen cleanly through rotation | `AVPlayerViewController` rendering is opaque to XCUITest; layout correctness is visual |
+| PiP / AirPlay controls in the fullscreen presentation | AVKit internal UI; spot-check only — PiP ends the fullscreen session → cover closes → playback stops (known trade-off) |
 
 ---
 
@@ -340,7 +360,7 @@ The tests locate UI elements by `accessibilityIdentifier`. Use `snake_case` thro
 
 | Identifier | Element | File |
 |---|---|---|
-| `unified_player_close_button` | "Close" button on player nav bar | `UnifiedVideoPlayerView.swift` |
+| ~~`unified_player_close_button`~~ | ~~"Close" button on player nav bar~~ — **removed in Phase 6**; system affordance used instead | `UnifiedVideoPlayerView.swift` |
 | `unified_player_overlay` | Loading / error overlay container `VStack` | `UnifiedVideoPlayerView.swift` |
 | `unified_player_audio_scrubber` | Audio `Slider` | `UnifiedVideoPlayerView.swift` |
 | `unified_player_audio_play_pause` | Audio play/pause `Button` | `UnifiedVideoPlayerView.swift` |
@@ -356,6 +376,15 @@ The tests locate UI elements by `accessibilityIdentifier`. Use `snake_case` thro
 | `unified_list_flag_button` | Flag / report `Button` per row | `UnifiedVideoListView.swift` |
 | `unified_list_delete_button` | Delete (✕) `Button` per row | `UnifiedVideoListView.swift` |
 | `unified_list_new_pill` | "N new videos added" pill | `UnifiedVideoListView.swift` |
+
+**Phase 6 — Player Screen Integration**
+
+| Identifier | Element | File |
+|---|---|---|
+| `unified_player_screen` | Root container of the player — video `fullScreenCover` content (`ZStack`) and audio pushed screen (`VStack`) | `UnifiedVideoPlayerView.swift` |
+| `unified_player_back` | Fallback "Back" button top-left on the video cover — covered by AVKit fullscreen UI during playback; the exit during loading/error or if fullscreen never engages | `UnifiedVideoPlayerView.swift` |
+
+System dismiss affordance (no identifier — AVKit internal): the fullscreen video player's `⌄`/Done control is queried by `playerDismissControl()` matching buttons whose label/identifier contains `done`/`dismiss`, falling back to `unified_player_back` (cover fallback) then `app.navigationBars.buttons.element(boundBy: 0)` (nav-bar back, pushed audio screen).
 
 ---
 
@@ -500,15 +529,40 @@ environment variables instead (Option A above).
 
 ### `error: ... deployment target mismatch`
 
-If Xcode recreates the `GigHiveUITests` target or you see this error again, check
-`project.pbxproj` for the two `GigHiveUITests` `XCBuildConfiguration` entries and confirm both
-have `IPHONEOS_DEPLOYMENT_TARGET = 14.0`.
+If Xcode recreates the `GigHiveUITests` target or you see this error again, confirm the
+`GigHiveUITests` target in `GigHive/project.yml` inherits the project deployment target
+(`options.deploymentTarget.iOS`, currently `17.0`), then re-run `xcodegen`. Do not edit
+`project.pbxproj` — XcodeGen regeneration overwrites it.
 
 ### Test times out waiting for database entries
 
 `testDatabaseLoadsEntriesAfterLogin` allows 20 seconds for the first cell to appear.  If the
 dev server is slow to respond (cold Docker start, VPN latency), increase the timeout in the
 test or ensure the server is warmed up before running.
+
+### `typeText` keyboard-focus failures
+
+`element.typeText` fails with `Failed to synthesize event: Neither element nor any
+descendant has keyboard focus` when the field never received focus. Two proven causes on
+the iOS 27.2 simulator, both handled by the helpers:
+
+1. **System sheets (deterministic)** — the iOS AutoFill **"Save Password?"** sheet appears
+   after typing into a `SecureTextField` and covers the mid-screen. Elements under it
+   report `isHittable=false`, so `tap()` silently no-ops and focus never transfers. This
+   affects tests using interactive `performLogin()`; `autoLogin()` (credential injection
+   via launch args) is immune. `dismissInterrupts()` taps **"Not Now"** before each fill.
+2. **Software keyboard (occasional)** — a raised keyboard's top edge can cover fields low
+   in the form; `dismissInterrupts()` also lowers it via the app's "Hide Keyboard" button
+   or `swipeDown` (the views' drag-to-resign gesture), and `clearAndType()` waits for
+   keyboard presence before typing.
+
+Gotchas discovered during diagnosis: `XCUIElement.hasFocus` does **not** report keyboard
+focus on iOS 27.2 (always `false` even on successfully-focused fields — do not gate on it);
+`app.keyboards` does report keyboard presence correctly; `tap()` on a non-hittable element
+fails silently rather than throwing. Any new code that types into a field should route
+through `fill()`/`fillSecure()`/`clearAndType()`. In Xcode, an Objective-C exception
+breakpoint also pauses on the resulting `_XCTestCaseInterruptionException` — expected
+XCTest control flow, press Continue or disable the breakpoint for test runs.
 
 ---
 
