@@ -75,7 +75,7 @@ check_cli_or_die() {
 
 install_azure() {
   log "☁️  (Azure) Upgrading pip toolchain..."
-  python -m pip install --only-binary :all: pip==25.2 packaging==25.0 wheel==0.47.0 setuptools==84.2.1
+  python -m pip install --only-binary :all: pip==25.2 packaging==26.4 wheel==0.47.0 setuptools==84.2.1
 
   local req_file="azure-prereqs.txt"
   if [[ -f "${req_file}" ]]; then
@@ -229,4 +229,3 @@ $DO_TERRAFORM && install_terraform
 $DO_VBOX      && install_virtualbox
 
 log "✅ All selected installs complete."
-
