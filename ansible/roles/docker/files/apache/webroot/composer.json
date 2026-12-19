@@ -7,7 +7,7 @@
     "guzzlehttp/guzzle": "^7.0",
     "guzzlehttp/psr7": "^2.0",
     "psr/http-message": "^2.0",
-    "zircote/swagger-php": "^5.7"
+    "zircote/swagger-php": "^7.15"
   },
   "autoload": {
     "psr-4": {
@@ -20,7 +20,7 @@
     }
   },
   "scripts": {
-    "openapi": "vendor/bin/openapi src/ --output docs/openapi.yaml --format yaml --exclude src/Services/UploadTokenValidator.php"
+    "openapi": "vendor/bin/openapi src/ --mode classic --version 3.0.0 --output docs/openapi.yaml --format yaml --exclude src/Services/UploadTokenValidator.php"
   },
   "minimum-stability": "stable",
   "license": "MIT"
