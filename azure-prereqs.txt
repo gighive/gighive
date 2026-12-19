@@ -1,7 +1,7 @@
 # azure-prereqs.txt
 ansible==14.7.0
 ansible-core==2.21.7
-azure-cli==2.92.0
+azure-cli==2.94.1
 msgraph-core==1.5.2
 packaging==26.4
 jinja2-cli==1.0.1
