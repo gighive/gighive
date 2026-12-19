@@ -3,7 +3,8 @@ set -eu
 
 # The checked-in Swagger PHP 5 already uses classic generation.
 # Swagger PHP 7 needs classic mode to retain unreferenced schemas.
-if vendor/bin/openapi --help 2>&1 | grep -q -- '--mode'; then
+swagger_major=$(php -r 'require "vendor/autoload.php"; echo (int) Composer\InstalledVersions::getVersion("zircote/swagger-php");')
+if [ "$swagger_major" -eq 7 ]; then
     set -- --mode classic "$@"
 fi
 
