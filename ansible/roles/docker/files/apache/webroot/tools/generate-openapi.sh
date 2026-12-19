@@ -3,7 +3,7 @@ set -eu
 
 # The checked-in Swagger PHP 5 already uses classic generation.
 # Swagger PHP 7 needs classic mode to retain unreferenced schemas.
-if vendor/bin/openapi --help | grep -q -- '--mode'; then
+if vendor/bin/openapi --help 2>&1 | grep -q -- '--mode'; then
     set -- --mode classic "$@"
 fi
 
