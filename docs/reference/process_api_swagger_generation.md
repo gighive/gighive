@@ -67,15 +67,7 @@ Schema components defined in `src/OpenApi.php`:
 
 ## Regeneration workflow
 
-### Setup (once)
-
-Add a `composer` script to `composer.json`:
-
-```json
-"scripts": {
-    "openapi": "vendor/bin/openapi src/ --output docs/openapi.yaml --format yaml --exclude src/Services/UploadTokenValidator.php"
-}
-```
+The existing Composer script generates OpenAPI 3.0.0 with either the bundled Swagger PHP 5 or the Composer-installed Swagger PHP 7. It selects classic mode when available to preserve all 13 schemas.
 
 ### Regenerate
 

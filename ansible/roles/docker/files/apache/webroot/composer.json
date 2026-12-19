@@ -20,7 +20,7 @@
     }
   },
   "scripts": {
-    "openapi": "vendor/bin/openapi src/ --mode classic --version 3.0.0 --output docs/openapi.yaml --format yaml --exclude src/Services/UploadTokenValidator.php"
+    "openapi": "sh tools/generate-openapi.sh"
   },
   "minimum-stability": "stable",
   "license": "MIT"
