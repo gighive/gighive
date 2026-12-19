@@ -92,7 +92,7 @@ install_azure() {
 install_ansible() {
   log "🐜 (Ansible) Installing via pip (in venv)..."
   python -m pip install --only-binary :all: pip==25.2
-  pip install --only-binary :all: ansible==11.9.0 ansible-core==2.18.8
+  pip install --only-binary :all: ansible==14.7.0 ansible-core==2.21.7
 
   log "📦 (Ansible) Installing collections: community.general, community.docker..."
   ansible-galaxy collection install community.general
