@@ -69,8 +69,7 @@ ARG APP_FLAVOR
 COPY webroot/composer.json webroot/composer.lock ${WEB_ROOT}/
 # Set working directory to web root
 WORKDIR ${WEB_ROOT}
-RUN composer install \
-    --no-dev --optimize-autoloader --classmap-authoritative
+RUN composer install --no-dev --no-autoloader
 
 # 2) Copy the rest of the canonical app's code into the web root
 COPY webroot/ ${WEB_ROOT}/
@@ -81,6 +80,9 @@ RUN if [ "$APP_FLAVOR" = "gighive" ]; then \
       cp -a /opt/gighive-overlay/. ${WEB_ROOT}/; \
     fi \
  && rm -rf /opt/gighive-overlay
+
+# Build the authoritative class map once all application classes are present.
+RUN composer dump-autoload --no-dev --classmap-authoritative
 
 # Set permissions and clean up
 RUN chown -R www-data:www-data ${WEB_ROOT} && \

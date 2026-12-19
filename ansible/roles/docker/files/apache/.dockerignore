@@ -1,0 +1,2 @@
+# Composer installs the locked dependencies inside the image.
+webroot/vendor/
