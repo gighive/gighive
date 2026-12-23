@@ -349,8 +349,25 @@
     ProxyPreserveHost On
     RequestHeader set X-Forwarded-Proto "https"
 
+{% if 'gighive' in (group_names | default([])) %}
+    # Serve the Quickstart videos and thumbnails directly from the staging video mount.
+    # Keep these hashes in sync with setup_instructions_quickstart.html (Linux, Mac, Windows).
+{% set quickstart_hashes = [
+    '7a5bc7d5d22c7f2778656c5a8880a2c11595901665196fa8f89dfbfe10ec6f98',
+    '1755278dbc8240fe9e2ff502c0ef4d5d9cd662ca581f6c59511b1f4fce9b07b8',
+    '0afe341f6110675421e06ed0a4b3587495b0f57999b4711f4ccafeb969d64638'
+] | join('|') %}
+    RewriteCond %{HTTP_HOST} ^staging\.gighive\.app$
+    RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+    RewriteRule ^/video/(?:{{ quickstart_hashes }})\.mp4$ - [END]
+
+    RewriteCond %{HTTP_HOST} ^staging\.gighive\.app$
+    RewriteCond %{REQUEST_METHOD} ^(GET|HEAD)$
+    RewriteRule ^/video/thumbnails/(?:{{ quickstart_hashes }})\.png$ - [END]
+{% endif %}
+
     # --- Phase 4: Application-mediated media streaming ---
-    # All media read requests routed to api/media-stream.php.
+    # Route remaining media reads to api/media-stream.php.
     # E= flags make MEDIA_TYPE and MEDIA_KEY available as $_SERVER['REDIRECT_MEDIA_TYPE']
     # and $_SERVER['REDIRECT_MEDIA_KEY'] inside PHP.
     # Thumbnail rule must be listed BEFORE the general audio|video rule (more specific path wins).
