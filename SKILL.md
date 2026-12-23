@@ -60,7 +60,7 @@ This file captures recurring user directions, explicit remember-this items, and 
 - Separate observed behavior from likely cause.
 - Inspect the authoritative files and call sites.
 - If an error message says a variable is undefined or missing, automatically search the repo for where that variable is defined and where it is consumed.
-- Prefer diagnostics first when the root cause is not yet clear.
+- Establish and explain the root cause with concrete evidence before proposing or applying any fix or workaround. If the cause is unclear, state what remains unknown and continue diagnosing.
 - When proposing a fix, explain why it addresses the root cause.
 - Keep fixes minimal and easy to verify.
 - For debugging, include what to check, where to check it, and what outcome to expect.
